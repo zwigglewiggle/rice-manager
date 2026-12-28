@@ -13,8 +13,8 @@ configurations.
 | Generic | File changes only | Applications must reread their files |
 
 Use a profile within its desktop session. Run `rice-manager reset` before
-leaving the session to manage a different window manager. This tool does not
-start a new compositor or restart bars, launchers or lock services.
+leaving the session to manage a different window manager. File profiles
+reload the current desktop. Full Hyprland profiles can also manage services.
 
 ## Build on Arch Linux
 
@@ -87,18 +87,24 @@ detect damage but cannot establish who wrote a profile.
 - File modes are preserved. Ownership, ACLs, extended attributes and hard links
   are outside this version's scope.
 
-## Optional migration from the earlier Hyprland manager
+## Full Hyprland collections
 
-Skip this section for a fresh installation. The regular file-based CLI and
-gallery work without the original manager. For existing installations,
-`rice-manager import-rice` **executes the trusted local ~/.local/bin/rice
-program** and checks its profiles. Do this only if you recognize the program
-and trust the desktop configurations. Validation can evaluate Hyprland Lua.
+The optional full-profile engine is implemented in Rust. It reads the earlier
+Rice directory layout directly. You need the configuration files, Hyprland with
+Lua support, coreutils, rsync, loginctl and the programs used by the profile.
+Full profiles can start Quickshell ii or manage services through systemd user
+units. For fresh installs without a collection, use the file-based workflow above.
 
-The importer checks file hashes and relative links inside each profile,
-preserves wallpaper and lock-screen assets, and publishes one private
-snapshot directory under XDG_DATA_HOME/rice-manager. It leaves the old
-profiles in place. Each reimport retains the previous snapshot on disk.
+Only import trusted profiles. Hyprland can evaluate Lua during validation,
+and desktop configurations can launch applications. Back up your home
+configuration first. The importer validates manifests and relative symlinks,
+then stores a private snapshot under XDG_DATA_HOME/rice-manager. Reimport
+after reviewing source changes. Older snapshots are retained locally.
+
+Keep ~/.local/share/rice for source profiles, active components, the Vim
+integration, previews and undo. Existing hotkeys may call ~/.local/bin/rice.
+After backing up that executable, point it to the installed rice-manager binary.
+The short name accepts the older full-profile save syntax.
 
 ```sh
 rice-manager import-rice
@@ -110,30 +116,32 @@ rice-manager use "Example"
 rice-manager undo
 ```
 
-The optional adapter uses Python 3 and the original session helper to apply
-the verified snapshot. Keep the helper and original store installed. They
-coordinate Quickshell or modular services, the current profile, per-profile
-Vim configuration, shortcuts and undo. Reimport after reviewing any changes
-made with the old manager. The two stores have separate undo histories.
-Reset an active native profile before using imported profiles. Avoid
-simultaneous changes by the old manager or its scheduler.
+A full switch synchronizes managed configuration trees. This can remove files
+absent from the selected profile. Monitor definitions, workspaces and hypridle
+stay local. Each profile can carry its own lock screen. Run recovery from the
+same unlocked session after an interrupted switch. The file-based and full
+collections have separate undo histories. Reset an active file profile before
+switching to a full one.
 
 Use `next`, `prev`, `favorite NAME`, and `check NAME` with either collection.
-The gallery can save a full imported setup under a fresh name. The following
-commands delegate to the earlier installation when enabled.
+The gallery can also save a full setup under a fresh name.
 
 ```sh
-rice-manager legacy save "My snapshot"
-rice-manager legacy create "My desktop" --base "Example" --bar waybar --launcher rofi
-rice-manager legacy capture
-rice-manager legacy clear-preview
-rice-manager legacy schedule --day "Day" --night "Night"
-rice-manager legacy schedule-off
+rice-manager full save "My snapshot"
+rice-manager create "My desktop" --base "Example" --bar waybar --launcher rofi
+rice-manager capture
+rice-manager clear-preview
+rice-manager schedule --day "Day" --night "Night"
+rice-manager schedule-off
 ```
 
-Capture saves the focused monitor locally. Scheduling requires two compatible
-Quickshell profiles. The adapter also accepts start, launch and tick. The
-original manager itself is not distributed with this project.
+Use `--from-dir` to include component directories and `--vim` for a profile
+override. The optional `--style` importer accepts selected numeric and border
+color settings from older Hyprland configs. Use `--lua` only with trusted Lua.
+Capture uses grim on the focused monitor and stores a local image. Scheduling
+requires two Quickshell ii profiles and a user systemd instance. The timer
+runs ~/.local/bin/rice-manager tick. Modular profiles use start and launch
+for session startup and the application launcher.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to add a desktop adapter or test case.
 

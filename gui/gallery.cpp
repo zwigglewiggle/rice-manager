@@ -238,7 +238,7 @@ public:
                     QMessageBox::Yes|QMessageBox::No|QMessageBox::Cancel,QMessageBox::Cancel);
                 if(choice==QMessageBox::Cancel)return;
                 if(choice==QMessageBox::Yes){
-                    QProcess save;save.start(backend,{"legacy","save",name});
+                    QProcess save;save.start(backend,{"full","save",name});
                     if(!save.waitForFinished(-1)||save.exitCode()!=0)error(QString::fromUtf8(save.readAllStandardError()));
                     else load(name);
                     return;

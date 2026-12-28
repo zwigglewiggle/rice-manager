@@ -30,11 +30,11 @@ enum Action {
         #[arg(required = true)]
         files: Vec<String>,
     },
-    /// Import verified snapshots from the trusted ~/.local/bin/rice installation.
+    /// Import trusted local Hyprland profiles.
     ImportRice,
-    /// Run an installed Rice command (e.g. create, schedule, launch, capture).
-    #[command(trailing_var_arg = true)]
-    Legacy {
+    /// Full Hyprland profile tools (save, create, schedule, launch, capture).
+    #[command(trailing_var_arg = true, alias = "legacy")]
+    Full {
         #[arg(required = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -70,7 +70,27 @@ enum Action {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let mut args: Vec<_> = env::args().collect();
+    let compat = std::path::Path::new(&args[0])
+        .file_name()
+        .is_some_and(|x| x == "rice");
+    if args.len() == 1 {
+        args.push("menu".into());
+    }
+    if args[1] == "tick" {
+        return collection::tools::tick();
+    }
+    if args[1] == "quick" {
+        args[1] = "menu".into();
+    }
+    if matches!(
+        args[1].as_str(),
+        "start" | "launch" | "create" | "schedule" | "schedule-off" | "capture" | "clear-preview"
+    ) || compat && (args[1] == "save" || args[1] == "check" && args.len() == 2)
+    {
+        args.insert(1, "full".into());
+    }
+    let cli = Cli::parse_from(args);
     if let Action::Menu { name } = cli.action {
         let gui = env::current_exe()?.with_file_name("rice-gallery");
         ensure!(
@@ -81,9 +101,14 @@ fn main() -> Result<()> {
     }
     let store = Store::open()?;
     if matches!(cli.action, Action::ImportRice) {
+        let _lock = collection::lock()?;
         return Collection::import(&store);
     }
     let collection = Collection::open(&store)?;
+    let _lock = collection
+        .as_ref()
+        .map(|_| collection::lock())
+        .transpose()?;
     let catalog = || {
         let native = store.catalog()?;
         match &collection {
@@ -117,7 +142,9 @@ fn main() -> Result<()> {
         match &action {
             Action::Save { name, .. } => ensure!(!c.contains(name), "Name already imported"),
             Action::Check { name } if c.contains(name) => return c.check(&store, name),
-            Action::Favorite { name } if c.contains(name) => return c.run(&["favorite", name]),
+            Action::Favorite { name } if c.contains(name) => {
+                return c.tool(&store, &["favorite", name]);
+            }
             Action::Plan { name } | Action::Use { name } if c.contains(name) => {
                 store.idle()?;
                 if matches!(action, Action::Plan { .. }) {
@@ -131,44 +158,16 @@ fn main() -> Result<()> {
             }
             Action::Undo if store.state()?.undo.is_none() => {
                 store.idle()?;
-                return c.run(&["undo"]);
+                return c.tool(&store, &["undo"]);
             }
             Action::Recover if !store.root.join("pending.json").try_exists()? => {
                 store.idle()?;
-                return c.run(&["recover"]);
+                return c.tool(&store, &["recover"]);
             }
-            Action::Legacy { args } => {
+            Action::Full { args } => {
                 store.idle()?;
                 let argv: Vec<_> = args.iter().map(String::as_str).collect();
-                ensure!(
-                    matches!(
-                        argv[0],
-                        "create"
-                            | "save"
-                            | "doctor"
-                            | "schedule"
-                            | "schedule-off"
-                            | "launch"
-                            | "start"
-                            | "capture"
-                            | "clear-preview"
-                            | "tick"
-                            | "list"
-                            | "check"
-                    ),
-                    "Use the standard rice-manager command for profile switching"
-                );
-                if matches!(argv[0], "save" | "create") {
-                    ensure!(
-                        argv.len() > 1 && !store.manifest(argv[1])?.try_exists()?,
-                        "Specify a new, distinct name"
-                    );
-                }
-                c.run(&argv)?;
-                if matches!(argv[0], "create" | "save") {
-                    Collection::import(&store)?;
-                }
-                return Ok(());
+                return c.tool(&store, &argv);
             }
             _ => {}
         }
@@ -185,10 +184,10 @@ fn main() -> Result<()> {
                 println!("{wm:?} missing: {:?}", wm.missing());
             }
             if let Some(c) = collection {
-                c.run(&["doctor"])?;
+                c.tool(&store, &["doctor"])?;
             }
         }
-        Action::Legacy { .. } => anyhow::bail!("Run import-rice first"),
+        Action::Full { .. } => anyhow::bail!("Run import-rice first"),
         Action::List => {
             for row in catalog()?["items"].as_array().context("Invalid catalog")? {
                 println!("{}", row["name"].as_str().context("Missing name")?);

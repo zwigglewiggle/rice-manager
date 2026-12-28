@@ -37,9 +37,10 @@ The gallery and CLI install together. Keep the CLI usable without Qt.
 Do not commit user profiles, screenshots of private sessions, build artifacts
 or third-party themes without redistribution rights.
 
-## Compatibility tests
+## Full-profile tests
 
-The migration test uses a stub in an isolated HOME and requires Python 3.
-Keep the optional session adapter in src/session.py small. Native profile
-management must work without the older installation. Avoid embedding local
-profile names or session paths in fixtures.
+The migration and rollback tests require rsync, coreutils and a POSIX shell.
+They run inside a temporary HOME with stub desktop clients. Keep the tests
+independent of user sessions. The Rust modules under src/collection handle
+Hyprland validation, component selection, service lifecycles and snapshots.
+Use synthetic names and configurations for fixtures.
