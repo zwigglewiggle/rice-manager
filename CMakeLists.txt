@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(RiceManager LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+add_executable(rice-gallery gui/gallery.cpp)
+target_compile_features(rice-gallery PRIVATE cxx_std_20)
+target_link_libraries(rice-gallery PRIVATE Qt6::Widgets)
+install(TARGETS rice-gallery RUNTIME DESTINATION bin)

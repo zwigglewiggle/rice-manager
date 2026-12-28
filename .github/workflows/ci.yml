@@ -1,0 +1,23 @@
+name: build
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y qt6-base-dev
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build
+      - run: cmake -S . -B build && cmake --build build
+      - run: |
+          cp target/debug/rice-manager build/
+          export HOME=$(mktemp -d)
+          mkdir -p "$HOME/.config"
+          echo hello > "$HOME/.config/example"
+          build/rice-manager save Example --wm generic example
+          QT_QPA_PLATFORM=offscreen RICE_RENDER="$HOME/gallery.png" timeout 15 build/rice-gallery Example
+          test -s "$HOME/gallery.png"
