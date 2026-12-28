@@ -69,7 +69,7 @@ pub fn write<T: Serialize>(p: &Path, data: &T) -> Result<()> {
     atomic(p, &serde_json::to_vec_pretty(data)?, 0o600)
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -95,7 +95,7 @@ impl Store {
         })
     }
 
-    fn manifest(&self, name: &str) -> Result<PathBuf> {
+    pub fn manifest(&self, name: &str) -> Result<PathBuf> {
         ensure!(
             !name.is_empty()
                 && name.len() <= 96

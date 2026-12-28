@@ -168,3 +168,13 @@ impl Store {
         })
     }
 }
+
+impl Store {
+    pub fn clear_previous(&self) -> Result<()> {
+        self.idle()?;
+        if self.state()?.undo.is_some() {
+            write(&self.root.join("state.json"), &State::default())?;
+        }
+        Ok(())
+    }
+}

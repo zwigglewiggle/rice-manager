@@ -103,7 +103,8 @@ class Gallery:public QWidget{
     }
     void updateView(){
         Row r=row();bool valid=!r.isEmpty();
-        star->setEnabled(valid);wall->setVisible(valid&&!str(r,"photo").isEmpty());
+        star->setEnabled(valid);wall->setVisible(valid&&(!str(r,"photo").isEmpty()||!str(r,"wall").isEmpty()));
+        wall->setText(str(r,"photo").isEmpty()?"Nur Bild":"Simulation");
         star->setText(r["fav"].toBool()?"★":"☆");
         auto name=str(r,"name");
         title->setText(valid?name:"Keine Treffer");
@@ -113,10 +114,15 @@ class Gallery:public QWidget{
         apply->setText(name==active?"Neu anwenden":"Übernehmen");
         art->clear();tones->clear();
         if(!valid){detail->setText("Profil speichern oder Filter ändern");sub->clear();return;}
-        art->setPixmap(scene(r,1120,wall->isChecked()).scaled(560,315,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        bool simple=wall->isChecked()&&!wall->isHidden();
+        bool imageOnly=simple&&str(r,"photo").isEmpty();
+        if(simple)r["photo"]="";
+        art->setPixmap(scene(r,1120,imageOnly).scaled(560,315,Qt::KeepAspectRatio,Qt::SmoothTransformation));
         bool simulated=wall->isChecked()||str(r,"photo").isEmpty();
-        detail->setText(str(r,"detail"));
-        sub->setText(missing.isEmpty()?(simulated?"Beispielansicht · Farben und Layout sind Platzhalter":"Gespeichertes Bildschirmfoto"):"Fehlt: "+missing.join(", "));
+        detail->setText(str(r,"detail")+(r["imported"].toBool()?"  ·  Hyprland-Profil":""));
+        QString label=r["imported"].toBool()?"Simulation mit Profilfarben":"Beispielansicht · Farben und Layout sind Platzhalter";
+        if(imageOnly)label="Hintergrundbild";
+        sub->setText(missing.isEmpty()?(simulated?label:"Gespeichertes Bildschirmfoto"):"Fehlt: "+missing.join(", "));
         tones->setVisible(simulated);
         QPixmap pal(186,24);pal.fill(Qt::transparent);QPainter p(&pal);
         p.setRenderHint(QPainter::Antialiasing);QStringList colors;
@@ -220,6 +226,24 @@ public:
         connect(tools,&QPushButton::clicked,this,[this]{
             QString name=QInputDialog::getText(this,"Profil speichern","Name des neuen Profils").trimmed();
             if(name.isEmpty())return;
+            bool full=false;
+            for(const auto &item:rows){
+                auto entry=item.toObject();
+                if(str(entry,"name")==name){error("Name bereits vergeben");return;}
+                if(str(entry,"name")==active)full=entry["imported"].toBool();
+            }
+            if(full){
+                auto choice=QMessageBox::question(this,"Hyprland-Profil",
+                    "Aktuellen Rice vollständig speichern? Mit Nein wählst du einzelne Dateien aus.",
+                    QMessageBox::Yes|QMessageBox::No|QMessageBox::Cancel,QMessageBox::Cancel);
+                if(choice==QMessageBox::Cancel)return;
+                if(choice==QMessageBox::Yes){
+                    QProcess save;save.start(backend,{"legacy","save",name});
+                    if(!save.waitForFinished(-1)||save.exitCode()!=0)error(QString::fromUtf8(save.readAllStandardError()));
+                    else load(name);
+                    return;
+                }
+            }
             QString wm=QInputDialog::getItem(this,"Window Manager","Sitzung",{"hyprland","sway","i3","generic"},0,false);
             if(wm.isEmpty())return;
             QString root=qEnvironmentVariable("XDG_CONFIG_HOME",QDir::homePath()+"/.config");

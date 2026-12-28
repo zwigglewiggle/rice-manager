@@ -87,9 +87,53 @@ detect damage but cannot establish who wrote a profile.
 - File modes are preserved. Ownership, ACLs, extended attributes and hard links
   are outside this version's scope.
 
-The earlier private Python manager uses a separate storage layout. Its
-profiles and automated service management are not imported. Avoid running both
-managers against the same files.
+## Optional migration from the earlier Hyprland manager
+
+Skip this section for a fresh installation. The regular file-based CLI and
+gallery work without the original manager. For existing installations,
+`rice-manager import-rice` **executes the trusted local ~/.local/bin/rice
+program** and checks its profiles. Do this only if you recognize the program
+and trust the desktop configurations. Validation can evaluate Hyprland Lua.
+
+The importer checks file hashes and relative links inside each profile,
+preserves wallpaper and lock-screen assets, and publishes one private
+snapshot directory under XDG_DATA_HOME/rice-manager. It leaves the old
+profiles in place. Each reimport retains the previous snapshot on disk.
+
+```sh
+rice-manager import-rice
+rice-manager doctor
+rice-manager list
+rice-manager preview "Example"
+rice-manager plan "Example"
+rice-manager use "Example"
+rice-manager undo
+```
+
+The optional adapter uses Python 3 and the original session helper to apply
+the verified snapshot. Keep the helper and original store installed. They
+coordinate Quickshell or modular services, the current profile, per-profile
+Vim configuration, shortcuts and undo. Reimport after reviewing any changes
+made with the old manager. The two stores have separate undo histories.
+Reset an active native profile before using imported profiles. Avoid
+simultaneous changes by the old manager or its scheduler.
+
+Use `next`, `prev`, `favorite NAME`, and `check NAME` with either collection.
+The gallery can save a full imported setup under a fresh name. The following
+commands delegate to the earlier installation when enabled.
+
+```sh
+rice-manager legacy save "My snapshot"
+rice-manager legacy create "My desktop" --base "Example" --bar waybar --launcher rofi
+rice-manager legacy capture
+rice-manager legacy clear-preview
+rice-manager legacy schedule --day "Day" --night "Night"
+rice-manager legacy schedule-off
+```
+
+Capture saves the focused monitor locally. Scheduling requires two compatible
+Quickshell profiles. The adapter also accepts start, launch and tick. The
+original manager itself is not distributed with this project.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to add a desktop adapter or test case.
 

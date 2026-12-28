@@ -36,3 +36,10 @@ sh tests/gallery.sh target/debug/rice-manager build/rice-gallery
 The gallery and CLI install together. Keep the CLI usable without Qt.
 Do not commit user profiles, screenshots of private sessions, build artifacts
 or third-party themes without redistribution rights.
+
+## Compatibility tests
+
+The migration test uses a stub in an isolated HOME and requires Python 3.
+Keep the optional session adapter in src/session.py small. Native profile
+management must work without the older installation. Avoid embedding local
+profile names or session paths in fixtures.
