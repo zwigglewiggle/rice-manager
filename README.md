@@ -20,7 +20,7 @@ start a new compositor or restart bars, launchers or lock services.
 
 ```sh
 sudo pacman -S --needed base-devel rust cmake qt6-base
-cargo build --release
+cargo build --locked --release
 install -Dm755 target/release/rice-manager ~/.local/bin/rice-manager
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build

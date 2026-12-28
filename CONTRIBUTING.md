@@ -9,9 +9,11 @@ Remove usernames, credentials and personal paths from logs and screenshots.
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+cargo test --locked
+cargo build --locked
 cmake -S . -B build
 cmake --build build
+sh tests/gallery.sh target/debug/rice-manager build/rice-gallery
 ```
 
 ## Adding a desktop
