@@ -70,7 +70,7 @@ class Gallery:public QWidget{
     QListWidget *list=new QListWidget;
     QLineEdit *query=new QLineEdit;
     QLabel *art=new QLabel,*title=new QLabel,*detail=new QLabel,*sub=new QLabel,*status=new QLabel,*count=new QLabel,*tones=new QLabel;
-    QPushButton *apply=new QPushButton("Übernehmen"),*star=new QPushButton,*filter=new QPushButton("☆"),*undo=new QPushButton("Rückgängig"),*wall=new QPushButton("Nur Bild"),*tools=new QPushButton("Profil speichern …");
+    QPushButton *apply=new QPushButton("Übernehmen"),*star=new QPushButton,*filter=new QPushButton("☆"),*undo=new QPushButton("Rückgängig"),*wall=new QPushButton("Simulation"),*tools=new QPushButton("Profil speichern …");
     QJsonArray rows;
     QString active;
     bool busy=false;
@@ -103,7 +103,7 @@ class Gallery:public QWidget{
     }
     void updateView(){
         Row r=row();bool valid=!r.isEmpty();
-        star->setEnabled(valid);wall->setEnabled(valid);
+        star->setEnabled(valid);wall->setVisible(valid&&!str(r,"photo").isEmpty());
         star->setText(r["fav"].toBool()?"★":"☆");
         auto name=str(r,"name");
         title->setText(valid?name:"Keine Treffer");
@@ -114,10 +114,10 @@ class Gallery:public QWidget{
         art->clear();tones->clear();
         if(!valid){detail->setText("Profil speichern oder Filter ändern");sub->clear();return;}
         art->setPixmap(scene(r,1120,wall->isChecked()).scaled(560,315,Qt::KeepAspectRatio,Qt::SmoothTransformation));
-        QString pos=str(r,"pos");
-        QString mode=wall->isChecked()?"Hintergrund":str(r,"photo").isEmpty()?"Simulation":"Bildschirmfoto";
-        detail->setText(str(r,"detail")+"    ·    "+(pos=="ohne"?"Ohne Leiste":"Leiste "+pos));
-        sub->setText(missing.isEmpty()?mode+"    ·    Außenabstand "+QString::number(r["gap"].toInt())+" px    ·    Radius "+QString::number(r["radius"].toInt())+" px":"Fehlt: "+missing.join(", "));
+        bool simulated=wall->isChecked()||str(r,"photo").isEmpty();
+        detail->setText(str(r,"detail"));
+        sub->setText(missing.isEmpty()?(simulated?"Beispielansicht · Farben und Layout sind Platzhalter":"Gespeichertes Bildschirmfoto"):"Fehlt: "+missing.join(", "));
+        tones->setVisible(simulated);
         QPixmap pal(186,24);pal.fill(Qt::transparent);QPainter p(&pal);
         p.setRenderHint(QPainter::Antialiasing);QStringList colors;
         for(int i=0;i<6;i++){QColor c=color(r,i);colors<<c.name();p.setBrush(c);p.setPen(QColor("#6b7182"));p.drawRoundedRect(1+31*i,1,25,21,6,6);}
@@ -125,9 +125,25 @@ class Gallery:public QWidget{
     }
     void action(QString op){
         if(busy)return;
-        if((op=="use"||op=="undo")&&QMessageBox::question(this,"Rice Manager",
-            "Konfigurationsdateien ersetzen und die Sitzung neu laden? Nur vertrauenswürdige Profile anwenden.")!=QMessageBox::Yes)return;
         QString name=str(row(),"name");
+        if(op=="use"||op=="undo"){
+            QMessageBox prompt(QMessageBox::Question,"Rice Manager",
+                "Konfigurationsdateien ersetzen und die Sitzung neu laden?",
+                QMessageBox::Yes|QMessageBox::No,this);
+            prompt.setDefaultButton(QMessageBox::No);
+            prompt.setTextFormat(Qt::PlainText);
+            if(op=="use"){
+                QProcess plan;
+                plan.start(backend,{"plan",name});
+                if(!plan.waitForFinished(15000)||plan.exitCode()!=0){
+                    error(QString::fromUtf8(plan.readAllStandardError()));
+                    return;
+                }
+                prompt.setInformativeText("Nur vertrauenswürdige Profile anwenden.\n"+
+                    QString::fromUtf8(plan.readAllStandardOutput()).left(800));
+            }
+            if(prompt.exec()!=QMessageBox::Yes)return;
+        }
         QStringList args{op};if(op=="favorite"||op=="use")args<<name;
         busy=true;setEnabled(false);status->setText("Bitte warten …");
 

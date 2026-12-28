@@ -124,3 +124,45 @@ exit 0
     assert_eq!(fs::read(&target).unwrap(), b"working");
     assert!(!root.join(".local/share/rice-manager/pending.json").exists());
 }
+
+#[test]
+fn ipc_clients_reload_only_in_matching_sessions() {
+    for (wm, client) in [("i3", "i3-msg"), ("sway", "swaymsg")] {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join(".config")).unwrap();
+        let config = root.join(".config/config");
+        fs::write(&config, "profile").unwrap();
+        run(root, &["save", "Desktop", "--wm", wm, "config"], true);
+        fs::write(&config, "local").unwrap();
+        let ipc = root.join(client);
+        fs::write(
+            &ipc,
+            r#"#!/bin/sh
+[ "$1" = reload ] || exit 1
+echo '[{"success":true}]'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(ipc, fs::Permissions::from_mode(0o700)).unwrap();
+        run(root, &["use", "Desktop"], false);
+        assert_eq!(fs::read(&config).unwrap(), b"local");
+        for (args, expected) in [
+            (&["use", "Desktop"][..], "profile"),
+            (&["reset"][..], "local"),
+        ] {
+            let status = Command::new(env!("CARGO_BIN_EXE_rice-manager"))
+                .env_clear()
+                .env("HOME", root)
+                .env("PATH", root)
+                .env("XDG_CURRENT_DESKTOP", wm)
+                .env("DISPLAY", ":99")
+                .env("SWAYSOCK", "fake")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(fs::read_to_string(&config).unwrap(), expected);
+        }
+    }
+}
