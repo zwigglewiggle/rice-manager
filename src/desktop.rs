@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
-use std::{env, process::Command};
+use std::{env, os::unix::fs::PermissionsExt, process::Command};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -11,69 +11,197 @@ pub enum Desktop {
     Hyprland,
     Sway,
     I3,
+    Niri,
+    Qtile,
+    Bspwm,
+    Awesome,
 }
 
-impl Desktop {
-    fn adapter(self) -> Option<(&'static str, &'static str)> {
-        match self {
-            Self::Generic => None,
-            Self::Hyprland => Some(("HYPRLAND_INSTANCE_SIGNATURE", "hyprctl")),
-            Self::Sway => Some(("SWAYSOCK", "swaymsg")),
-            Self::I3 => Some(("DISPLAY", "i3-msg")),
-        }
-    }
+pub fn installed(program: &str) -> bool {
+    env::split_paths(&env::var_os("PATH").unwrap_or_default()).any(|p| {
+        p.join(program)
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
 
-    pub fn missing(self) -> Vec<String> {
-        let Some((key, program)) = self.adapter() else {
-            return vec![];
-        };
-        let mut missing = Vec::new();
-        if env::var_os(key).is_none_or(|v| v.is_empty()) {
-            missing.push(key.into());
-        }
-        if self == Self::I3
-            && env::var_os("I3SOCK").is_none()
-            && !env::var("XDG_CURRENT_DESKTOP")
-                .unwrap_or_default()
-                .split(':')
-                .any(|s| s.eq_ignore_ascii_case("i3"))
-        {
-            missing.push("i3 session".into());
-        }
-        if !env::split_paths(&env::var_os("PATH").unwrap_or_default())
-            .any(|p| p.join(program).is_file())
-        {
-            missing.push(program.into());
-        }
-        missing
-    }
+fn present(key: &str) -> bool {
+    env::var_os(key).is_some_and(|s| !s.is_empty())
+}
+fn named(name: &str) -> bool {
+    [
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_DESKTOP",
+        "DESKTOP_SESSION",
+    ]
+    .iter()
+    .any(|key| {
+        env::var(key)
+            .unwrap_or_default()
+            .split(':')
+            .any(|s| s.eq_ignore_ascii_case(name))
+    })
+}
 
-    pub fn reload(self) -> Result<()> {
-        let Some((_, program)) = self.adapter() else {
-            return Ok(());
-        };
-        let out = Command::new(program)
-            .arg("reload")
-            .output()
-            .context("Reload failed")?;
+trait Adapter {
+    fn session(&self) -> bool;
+    fn program(&self) -> Option<&'static str> {
+        None
+    }
+    fn reload(&self) -> Result<()> {
+        Ok(())
+    }
+    fn description(&self) -> &'static str {
+        "files only"
+    }
+}
+
+fn invoke(program: &str, args: &[&str]) -> Result<String> {
+    let out = Command::new(program)
+        .args(args)
+        .output()
+        .with_context(|| format!("Starting {program}"))?;
+    ensure!(
+        out.status.success(),
+        "{program}: {} {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+struct Files(Option<&'static str>);
+impl Adapter for Files {
+    fn session(&self) -> bool {
+        self.0.is_none_or(named)
+    }
+}
+
+struct Hyprland;
+impl Adapter for Hyprland {
+    fn session(&self) -> bool {
+        present("HYPRLAND_INSTANCE_SIGNATURE")
+    }
+    fn program(&self) -> Option<&'static str> {
+        Some("hyprctl")
+    }
+    fn description(&self) -> &'static str {
+        "reload and check configerrors"
+    }
+    fn reload(&self) -> Result<()> {
+        invoke("hyprctl", &["reload"])?;
+        let errors = invoke("hyprctl", &["configerrors"])?;
         ensure!(
-            out.status.success(),
-            "{program}: {}",
-            String::from_utf8_lossy(&out.stderr)
+            matches!(errors.to_lowercase().as_str(), "" | "ok" | "no errors"),
+            "Hyprland: {errors}"
         );
-        if self == Self::Hyprland {
-            let result = Command::new(program).arg("configerrors").output()?;
-            let errors = String::from_utf8_lossy(&result.stdout);
+        Ok(())
+    }
+}
+
+struct Ipc(&'static str, fn() -> bool);
+impl Adapter for Ipc {
+    fn session(&self) -> bool {
+        (self.1)()
+    }
+    fn program(&self) -> Option<&'static str> {
+        Some(self.0)
+    }
+    fn description(&self) -> &'static str {
+        "IPC reload"
+    }
+    fn reload(&self) -> Result<()> {
+        let text = invoke(self.0, &["reload"])?;
+        if text.starts_with('[') {
+            let replies: Vec<serde_json::Value> = serde_json::from_str(&text)?;
             ensure!(
-                result.status.success() && matches!(errors.trim(), "" | "ok" | "no errors"),
-                "Hyprland: {errors}"
-            );
-        } else if let Ok(serde_json::Value::Array(replies)) = serde_json::from_slice(&out.stdout) {
-            ensure!(
-                replies.iter().all(|r| r["success"] == true),
-                "Reload rejected: {replies:?}"
+                !replies.is_empty() && replies.iter().all(|r| r["success"] == true),
+                "Reload rejected: {text}"
             );
         }
         Ok(())
+    }
+}
+
+struct Niri;
+impl Adapter for Niri {
+    fn session(&self) -> bool {
+        present("NIRI_SOCKET")
+    }
+    fn program(&self) -> Option<&'static str> {
+        Some("niri")
+    }
+    fn description(&self) -> &'static str {
+        "validate, compositor watches configuration"
+    }
+    fn reload(&self) -> Result<()> {
+        invoke("niri", &["validate"])?;
+        Ok(())
+    }
+}
+
+struct Qtile;
+impl Adapter for Qtile {
+    fn session(&self) -> bool {
+        named("qtile") && (present("DISPLAY") || present("WAYLAND_DISPLAY"))
+    }
+    fn program(&self) -> Option<&'static str> {
+        Some("qtile")
+    }
+    fn description(&self) -> &'static str {
+        "Qtile IPC reload_config"
+    }
+    fn reload(&self) -> Result<()> {
+        invoke("qtile", &["cmd-obj", "-o", "cmd", "-f", "reload_config"])?;
+        Ok(())
+    }
+}
+
+impl Desktop {
+    fn adapter(self) -> &'static dyn Adapter {
+        match self {
+            Self::Generic => &Files(None),
+            Self::Hyprland => &Hyprland,
+            Self::Sway => &Ipc("swaymsg", || present("SWAYSOCK")),
+            Self::I3 => &Ipc("i3-msg", || {
+                present("DISPLAY") && (named("i3") || present("I3SOCK") && !present("SWAYSOCK"))
+            }),
+            Self::Niri => &Niri,
+            Self::Qtile => &Qtile,
+            Self::Bspwm => &Files(Some("bspwm")),
+            Self::Awesome => &Files(Some("awesome")),
+        }
+    }
+
+    pub fn detect() -> Self {
+        let mut candidates = Self::value_variants()
+            .iter()
+            .copied()
+            .filter(|d| *d != Self::Generic && d.adapter().session());
+        match (candidates.next(), candidates.next()) {
+            (Some(wm), None) => wm,
+            _ => Self::Generic,
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        self.adapter().description()
+    }
+
+    pub fn missing(self) -> Vec<String> {
+        let adapter = self.adapter();
+        let mut missing = Vec::new();
+        if !adapter.session() {
+            missing.push(format!("{self:?} session"));
+        }
+        if let Some(p) = adapter.program()
+            && !installed(p)
+        {
+            missing.push(p.to_owned());
+        }
+        missing
+    }
+    pub fn reload(self) -> Result<()> {
+        self.adapter().reload()
     }
 }

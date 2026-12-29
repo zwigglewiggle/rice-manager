@@ -38,3 +38,13 @@ rice-manager undo
 test "$(cat "$theme")" = Light
 test "$(cat "$lock")" = 'Light lock'
 echo 'Gallery, preview and profile round trip passed'
+rice-manager export Dark "$HOME/portable"
+rice-manager inspect "$HOME/portable"
+rice-manager import "$HOME/portable" --name "Imported Dark"
+test "$(cat "$theme")" = Light
+rice-manager use "Imported Dark"
+test "$(cat "$theme")" = Dark
+test "$(cat "$lock")" = 'Dark lock'
+rice-manager reset
+test "$(cat "$theme")" = Light
+echo 'Portable bundle smoke test passed'

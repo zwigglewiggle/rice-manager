@@ -1,0 +1,51 @@
+# Local checkout build. Run makepkg in packaging/arch.
+pkgname=rice-manager
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Desktop profile manager with a Rust CLI and Qt gallery'
+arch=('x86_64' 'aarch64')
+url='https://github.com/zwigglewiggle/rice-manager'
+license=('MIT')
+depends=('glibc' 'gcc-libs' 'qt6-base' 'coreutils')
+makedepends=('cargo' 'cmake')
+checkdepends=('rsync')
+optdepends=('hyprland: Hyprland sessions'
+            'sway: Sway IPC'
+            'i3-wm: i3 IPC'
+            'niri: Niri configuration validation'
+            'qtile: Qtile IPC'
+            'rsync: full Hyprland profiles'
+            'qt6-imageformats: extra preview image formats'
+            'grim: full-profile screen capture')
+options=('!lto' '!debug')
+
+prepare() {
+    cd "$startdir/../.."
+    mkdir -p "$srcdir/$pkgname"
+    cp -a Cargo.toml Cargo.lock CMakeLists.txt LICENSE README.md src tests gui "$srcdir/$pkgname/"
+    mkdir -p "$srcdir/$pkgname/packaging"
+    cp packaging/rice-manager.desktop "$srcdir/$pkgname/packaging/"
+    cd "$srcdir/$pkgname"
+    cargo fetch --locked
+}
+
+build() {
+    cd "$srcdir/$pkgname"
+    CARGO_TARGET_DIR="$PWD/target" cargo build --frozen --release
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build build
+}
+
+check() {
+    cd "$srcdir/$pkgname"
+    CARGO_TARGET_DIR="$PWD/target" cargo test --frozen --release
+    sh tests/gallery.sh target/release/rice-manager build/rice-gallery
+}
+
+package() {
+    cd "$srcdir/$pkgname"
+    install -Dm755 target/release/rice-manager "$pkgdir/usr/bin/rice-manager"
+    DESTDIR="$pkgdir" cmake --install build
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

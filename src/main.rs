@@ -1,10 +1,11 @@
+mod bundle;
 mod collection;
 mod desktop;
 mod store;
 mod transaction;
 
 use anyhow::{Context, Result, ensure};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use collection::Collection;
 use desktop::Desktop;
 use std::{env, path::PathBuf, process::Command};
@@ -24,7 +25,9 @@ enum Action {
     Save {
         name: String,
         #[arg(long, value_enum)]
-        wm: Desktop,
+        wm: Option<Desktop>,
+        #[arg(long = "require")]
+        requires: Vec<String>,
         #[arg(long)]
         preview: Option<PathBuf>,
         #[arg(required = true)]
@@ -38,6 +41,25 @@ enum Action {
         #[arg(required = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Inspect a portable folder without installing it.
+    Inspect {
+        folder: PathBuf,
+    },
+    /// Register a verified portable bundle without activating it.
+    Import {
+        folder: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Write a new portable folder. Full profiles require explicit --file selection.
+    Export {
+        name: String,
+        folder: PathBuf,
+        #[arg(long = "file")]
+        files: Vec<String>,
+    },
+    /// Print the detected desktop or generic for unknown and ambiguous sessions.
+    Detect,
     Doctor,
     Next,
     Prev,
@@ -173,14 +195,23 @@ fn main() -> Result<()> {
         }
     }
     match action {
+        Action::Detect => println!(
+            "{}",
+            Desktop::detect().to_possible_value().unwrap().get_name()
+        ),
+        Action::Inspect { folder } => bundle::inspect(&store, &folder)?,
+        Action::Import { folder, name } => {
+            bundle::import(&store, collection.as_ref(), &folder, name)?
+        }
+        Action::Export {
+            name,
+            folder,
+            files,
+        } => bundle::export(&store, collection.as_ref(), &name, &folder, files)?,
         Action::Doctor => {
             println!("Store: {}", store.root.display());
-            for wm in [
-                Desktop::Hyprland,
-                Desktop::Sway,
-                Desktop::I3,
-                Desktop::Generic,
-            ] {
+            println!("Detected: {:?}", Desktop::detect());
+            for wm in Desktop::value_variants() {
                 println!("{wm:?} missing: {:?}", wm.missing());
             }
             if let Some(c) = collection {
@@ -199,12 +230,24 @@ fn main() -> Result<()> {
             wm,
             files,
             preview,
-        } => store.save(name, wm, files, preview)?,
+            requires,
+        } => store.save(
+            name,
+            wm.unwrap_or_else(Desktop::detect),
+            files,
+            preview,
+            requires,
+        )?,
         Action::Check { name } => {
             store.load(&name, true)?;
             println!("{name} OK");
         }
-        Action::Catalog => println!("{}", catalog()?),
+        Action::Catalog => {
+            let mut data = catalog()?;
+            data["detected"] = serde_json::json!(Desktop::detect());
+            data["desktops"] = serde_json::json!(Desktop::value_variants());
+            println!("{data}");
+        }
         Action::Favorite { name } => store.favorite(name)?,
         Action::Plan { name } => store.apply(Switch::Profile(name), true)?,
         Action::Use { name } => store.apply(Switch::Profile(name), false)?,

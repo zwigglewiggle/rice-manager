@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Rice Manager
+GenericName=Desktop profile manager
+GenericName[de]=Desktop-Profilverwaltung
+Comment=Preview, save and switch desktop profiles
+Comment[de]=Desktop-Profile ansehen, speichern und wechseln
+Icon=preferences-desktop-theme
+Exec=rice-manager menu
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=Rice;Hyprland;Sway;i3;Theme;

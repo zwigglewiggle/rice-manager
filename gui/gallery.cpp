@@ -73,14 +73,65 @@ class Gallery:public QWidget{
     QPushButton *apply=new QPushButton("Übernehmen"),*star=new QPushButton,*filter=new QPushButton("☆"),*undo=new QPushButton("Rückgängig"),*wall=new QPushButton("Simulation"),*tools=new QPushButton("Profil speichern …");
     QJsonArray rows;
     QString active;
+    QStringList desktops;
+    QString detected;
     bool busy=false;
     Row row(){return list->currentItem()?list->currentItem()->data(Qt::UserRole).toJsonObject():Row{};}
     void error(QString e){QMessageBox::warning(this,"Rice",e.left(900));}
+    bool invoke(const QStringList &args,QString &output){
+        QProcess proc;
+        proc.start(backend,args);
+        if(!proc.waitForFinished(-1)||proc.exitStatus()!=QProcess::NormalExit||proc.exitCode()!=0){
+            error(QString::fromUtf8(proc.readAllStandardError()));return false;
+        }
+        output=QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+        return true;
+    }
+    void importBundle(){
+        auto folder=QFileDialog::getExistingDirectory(this,"Ordner mit rice.toml wählen");
+        if(folder.isEmpty())return;
+        QString report;
+        if(!invoke({"inspect",folder},report))return;
+        QMessageBox review(QMessageBox::Question,"Profil importieren",
+            "Profil nur speichern? Prüfe fremde Konfigurationen vor dem Aktivieren.",
+            QMessageBox::Yes|QMessageBox::Cancel,this);
+        review.setDefaultButton(QMessageBox::Cancel);
+        review.setTextFormat(Qt::PlainText);
+        review.setInformativeText(report.left(600));
+        review.setDetailedText(report);
+        if(review.exec()!=QMessageBox::Yes)return;
+        auto name=QInputDialog::getText(this,"Import","Profilname",QLineEdit::Normal,
+            report.section(" · ",0,0)).trimmed();
+        if(name.isEmpty()||!invoke({"import",folder,"--name",name},report))return;
+        filter->setChecked(false);query->clear();load(name);
+    }
+    void exportBundle(){
+        if(row().isEmpty())return;
+        const auto name=str(row(),"name");
+        QStringList selected;
+        if(row()["imported"].toBool()){
+            QString root=str(row(),"config_dir");
+            if(root.isEmpty())return;
+            auto files=QFileDialog::getOpenFileNames(this,"Dateien aus dem Profil auswählen",root);
+            if(files.isEmpty())return;
+            for(const auto &file:files)selected<<"--file"<<QDir(root).relativeFilePath(file);
+        }
+        auto dir=QFileDialog::getExistingDirectory(this,"Zielordner für neuen Profilordner auswählen");
+        if(dir.isEmpty())return;
+        auto folder=QDir(dir).filePath(name);
+        QStringList args{"export",name,folder};
+        QString report;
+        if(!invoke(args+selected,report))return;
+        QMessageBox::information(this,"Export","Gespeichert in "+folder+
+            "\nPrüfe vor der Weitergabe persönliche Daten, Pfade und Nutzungsrechte.");
+    }
     void load(QString target){
         QProcess pr;pr.start(backend,{"catalog"});
         if(!pr.waitForFinished(15000)||pr.exitCode()!=0){error(QString::fromUtf8(pr.readAllStandardError()));return;}
         Row data=QJsonDocument::fromJson(pr.readAllStandardOutput()).object();
         active=str(data,"current");rows=data["items"].toArray();
+        desktops.clear();for(auto wm:data["desktops"].toArray())desktops<<wm.toString();
+        detected=str(data,"detected");
         undo->setEnabled(data["undo"].toBool());undo->setToolTip("Letzten Profilwechsel zurücknehmen");
         status->setText("●  Aktiv    "+active);
         rebuild(target.isEmpty()?active:target);
@@ -223,7 +274,12 @@ public:
         connect(query,&QLineEdit::textChanged,this,[this]{rebuild(str(row(),"name"));});
         connect(wall,&QPushButton::toggled,this,[this]{updateView();});
         connect(apply,&QPushButton::clicked,this,[this]{action("use");});
-        connect(tools,&QPushButton::clicked,this,[this]{
+        tools->setText("Profile");
+        auto menu=new QMenu(tools);tools->setMenu(menu);
+        menu->addAction("Importieren …",this,[this]{importBundle();});
+        menu->addAction("Exportieren …",this,[this]{exportBundle();});
+        menu->addSeparator();
+        menu->addAction("Profil speichern …",this,[this]{
             QString name=QInputDialog::getText(this,"Profil speichern","Name des neuen Profils").trimmed();
             if(name.isEmpty())return;
             bool full=false;
@@ -244,7 +300,7 @@ public:
                     return;
                 }
             }
-            QString wm=QInputDialog::getItem(this,"Window Manager","Sitzung",{"hyprland","sway","i3","generic"},0,false);
+            QString wm=QInputDialog::getItem(this,"Window Manager","Sitzung",desktops,qMax(0,int(desktops.indexOf(detected))),false);
             if(wm.isEmpty())return;
             QString root=qEnvironmentVariable("XDG_CONFIG_HOME",QDir::homePath()+"/.config");
             QStringList files=QFileDialog::getOpenFileNames(this,"Konfigurationsdateien auswählen",root);

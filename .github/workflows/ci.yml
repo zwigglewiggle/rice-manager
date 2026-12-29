@@ -14,3 +14,19 @@ jobs:
       - run: cargo build --locked
       - run: cmake -S . -B build && cmake --build build
       - run: sh tests/gallery.sh target/debug/rice-manager build/rice-gallery
+  arch-package:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - run: pacman -Syu --noconfirm --needed git rust cmake qt6-base rsync desktop-file-utils
+      - uses: actions/checkout@v4
+      - name: Build as an unprivileged user
+        run: |
+          useradd --create-home builder
+          mkdir -p /home/builder/project/packaging
+          cp -a Cargo.toml Cargo.lock CMakeLists.txt README.md LICENSE gui src tests packaging /home/builder/project/
+          chown -R builder:builder /home/builder/project
+          runuser -u builder -- bash -c 'cd ~/project/packaging/arch && makepkg --cleanbuild --clean --noconfirm'
+      - name: Verify the packaged binaries with a temporary home
+        run: |
+          runuser -u builder -- bash -c 'cd ~/project && sh tests/arch-package.sh packaging/arch/*.pkg.tar.zst'

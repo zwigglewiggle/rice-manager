@@ -121,12 +121,20 @@ impl Store {
             }
             Switch::Undo => state.undo.clone().context("Nothing to undo")?,
         };
-        let missing = next.reload.missing();
+        let mut missing = next.reload.missing();
+        if let Some(name) = &next.target.name {
+            let profile = self.load(name, false)?;
+            for item in profile.missing() {
+                if !missing.contains(&item) {
+                    missing.push(item);
+                }
+            }
+        }
         for key in next.files.keys() {
             self.target(key)?;
             println!("{key}");
         }
-        println!("Reload: {:?}", next.reload);
+        println!("Reload: {:?} ({})", next.reload, next.reload.description());
         if plan {
             println!("Missing: {missing:?}");
             return Ok(());

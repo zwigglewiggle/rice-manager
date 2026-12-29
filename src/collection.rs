@@ -186,7 +186,7 @@ impl Collection {
         Ok(())
     }
 
-    fn intact(&self, store: &Store, name: &str) -> Result<PathBuf> {
+    pub fn intact(&self, store: &Store, name: &str) -> Result<PathBuf> {
         let pinned = self.profiles.get(name).context("Not imported")?;
         let dir = self.path(store, name);
         ensure!(&verify(&dir, name)? == pinned, "Snapshot changed");
@@ -231,6 +231,7 @@ impl Collection {
                 item["missing"] = json!(["rice-manager reset"]);
             }
             item["imported"] = true.into();
+            item["config_dir"] = json!(path.join("home/.config"));
             item["fav"] = fav.contains(name).into();
             let shot = shot(name)?;
             if shot.is_file() {

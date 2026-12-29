@@ -15,8 +15,8 @@ use tempfile::NamedTempFile;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Blob {
-    hash: String,
-    mode: u32,
+    pub hash: String,
+    pub mode: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -24,7 +24,9 @@ pub struct Profile {
     pub version: u8,
     pub wm: Desktop,
     pub files: BTreeMap<String, Blob>,
-    preview: Option<String>,
+    pub preview: Option<String>,
+    #[serde(default)]
+    pub requires: Vec<String>,
 }
 
 pub struct Store {
@@ -127,7 +129,7 @@ impl Store {
         Ok(path)
     }
 
-    fn put(&self, data: &[u8]) -> Result<String> {
+    pub fn put(&self, data: &[u8]) -> Result<String> {
         let hash = digest(data);
         let path = self.root.join("objects").join(&hash);
         if path.try_exists()? {
@@ -138,7 +140,7 @@ impl Store {
         Ok(hash)
     }
 
-    fn bytes(&self, hash: &str) -> Result<Vec<u8>> {
+    pub fn bytes(&self, hash: &str) -> Result<Vec<u8>> {
         ensure!(
             hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()),
             "Invalid digest"
@@ -177,7 +179,9 @@ impl Store {
         wm: Desktop,
         keys: Vec<String>,
         preview: Option<PathBuf>,
+        requires: Vec<String>,
     ) -> Result<()> {
+        crate::bundle::validate_requirements(&requires)?;
         let path = self.manifest(&name)?;
         ensure!(!path.try_exists()?, "Profile already exists");
         let mut files = BTreeMap::new();
@@ -195,6 +199,7 @@ impl Store {
                 wm,
                 files,
                 preview,
+                requires,
             },
         )
     }
@@ -255,13 +260,25 @@ impl Store {
             match self.load(&name, false) {
                 Ok(p) => items.push(
                     json!({"name":name,"fav":fav.contains(&name),"detail":format!("{:?}",p.wm),
-                    "photo":p.preview.map(|h|self.root.join("objects").join(h)),
+                    "photo":p.preview.as_ref().map(|h|self.root.join("objects").join(h)),
                     "palette":["#232738","#efeade","#9ae4c6","#f9bb80","#96c8ff","#e88080"],
-                    "missing":p.wm.missing(),"pos":"oben","gap":10,"radius":8,"border":2}),
+                    "missing":p.missing(),"pos":"oben","gap":10,"radius":8,"border":2}),
                 ),
                 Err(e) => items.push(json!({"name":name,"missing":[e.to_string()],"palette":[]})),
             }
         }
         Ok(json!({"current":state.active.name,"undo":state.undo.is_some(),"items":items}))
+    }
+}
+
+impl Profile {
+    pub fn missing(&self) -> Vec<String> {
+        let mut missing = self.wm.missing();
+        for program in &self.requires {
+            if !crate::desktop::installed(program) && !missing.contains(program) {
+                missing.push(program.clone());
+            }
+        }
+        missing
     }
 }

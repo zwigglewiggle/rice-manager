@@ -10,13 +10,36 @@ configurations.
 | Hyprland | hyprctl reload and configerrors | hyprctl, running Hyprland |
 | Sway | swaymsg reload | swaymsg, SWAYSOCK |
 | i3 | i3-msg reload | i3-msg, i3 session on X11 |
+| Niri | niri validate and compositor file watching | niri, NIRI_SOCKET |
+| Qtile | qtile cmd-obj reload_config | qtile, named Qtile session |
+| bspwm, AwesomeWM | File changes only | Named bspwm or awesome session |
 | Generic | File changes only | Applications must reread their files |
+
+With no --wm, save uses session detection. Run `rice-manager detect` to see
+the result. Missing or ambiguous session markers select generic mode. Use
+`rice-manager doctor` to check availability. Adapter tests simulate IPC.
+Live behavior depends on your compositor, version and configuration.
 
 Use a profile within its desktop session. Run `rice-manager reset` before
 leaving the session to manage a different window manager. File profiles
 reload the current desktop. Full Hyprland profiles can also manage services.
 
 ## Build on Arch Linux
+
+Build a local Arch package from this checkout. The build runs tests with
+temporary data. Use a regular user account for makepkg.
+
+```sh
+sudo pacman -S --needed base-devel rust cmake qt6-base rsync desktop-file-utils
+(cd packaging/arch && makepkg --cleanbuild --clean)
+sh tests/arch-package.sh packaging/arch/rice-manager-0.2.0-1-"$(uname -m)".pkg.tar.zst
+```
+
+The PKGBUILD uses the checkout and is intended for local builds. Install the
+result with pacman -U. If a previous local build is installed, check which
+binary is first on PATH with `type -a rice-manager`.
+
+### Manual installation
 
 ```sh
 sudo pacman -S --needed base-devel rust cmake qt6-base
@@ -57,7 +80,7 @@ XDG_CONFIG_HOME (default ~/.config). Include each profile's own lock screen
 and theme files if desired.
 
 ```sh
-rice-manager save Work --wm sway sway/config waybar/style.css
+rice-manager save Work --wm sway --require waybar sway/config waybar/style.css
 rice-manager check Work
 rice-manager plan Work
 rice-manager menu Work
@@ -66,6 +89,68 @@ rice-manager menu Work
 Use `--preview /path/to/screenshot.png` with save for an actual preview.
 Without a screenshot the gallery shows a generic illustration.
 The current gallery uses German labels. Use `rice-manager --help` for CLI commands.
+
+## Portable profiles
+
+Use the gallery's **Profile** menu to import or export a directory.
+Import adds a profile to the local catalog. Activation is a separate step.
+Use the CLI to list the files, declare required programs or resolve name
+collisions. These examples assume a Sway setup running Waybar.
+
+```sh
+rice-manager detect
+rice-manager save Work --wm sway --require waybar sway/config waybar/style.css
+rice-manager export Work ./work-bundle
+rice-manager inspect ./work-bundle
+rice-manager import ./work-bundle --name "Work copy"
+rice-manager plan "Work copy"
+```
+
+The manager checks required executable names on PATH before applying a
+profile. It never installs dependencies. Inspect verifies paths and SHA-256
+checksums. Review file contents yourself before use. A desktop configuration
+can run programs when loaded. Checksum validation cannot prove authorship.
+
+Each bundle contains a UTF-8 rice.toml manifest, files below config/ and an
+optional preview image named preview. Screenshots saved with file profiles
+are included in exports. Full Hyprland profiles require explicit file
+selection. For example, to share just two theme files, run
+
+```sh
+rice-manager export "Example" ./example-lock --file hypr/hyprlock.conf --file hypr/hyprlock/colors.conf
+```
+
+The result is a file profile. Full-profile services, other files, linked
+assets, shell shortcuts and the rest of the session are outside the bundle.
+Review absolute paths, embedded credentials and any scripts referenced by
+the selected files. The manager excludes known monitor, workspace and idle
+filenames, but hardware settings embedded in other files remain unchanged.
+
+### Version 1 format
+
+The offline reader supports a line-oriented TOML subset with one field per
+line, double-quoted strings, one-line arrays of program names, whole-line
+comments and repeated `[[files]]` tables. Use export to generate the
+manifest. This example describes an empty file named config/example/theme.
+
+```toml
+version = 1
+name = "Example"
+wm = "generic"
+requires = []
+
+[[files]]
+path = "example/theme"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+executable = false
+```
+
+An optional top-level preview_sha256 records the preview hash. Imports use
+private permissions, 0600 for regular files and 0700 for executable files.
+Limits are 4096 files, 32 MiB per file or preview, 256 MiB total configuration
+data and a 1 MiB manifest. Imports reject duplicate paths, symlinks, parent
+traversal, unknown fields, mismatched checksums and existing profile names.
+
 
 ## Storage and recovery
 
