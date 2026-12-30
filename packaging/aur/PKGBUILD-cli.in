@@ -1,0 +1,44 @@
+pkgname=rice-manager-cli
+pkgver=@PKGVER@
+pkgrel=1
+_upstream=@VERSION@
+pkgdesc='Desktop profile manager for Linux (command line)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/zwigglewiggle/rice-manager'
+license=('MIT')
+depends=('glibc' 'gcc-libs' 'coreutils')
+makedepends=('cargo')
+optdepends=('rsync: import Hyprland component trees'
+            'grim: Wayland screenshots'
+            'maim: X11 screenshots'
+            'procps-ng: refresh Waybar and Kitty'
+            'vim: optional color integration')
+provides=("rice-manager=$pkgver")
+conflicts=('rice-manager')
+options=('!lto')
+source=("$url/releases/download/v$_upstream/rice-manager-$_upstream.tar.gz")
+sha256sums=('@SHA256@')
+
+prepare() {
+    cd "rice-manager-$_upstream"
+    cargo fetch --locked
+}
+
+build() {
+    cd "rice-manager-$_upstream"
+    CARGO_TARGET_DIR="$PWD/target" cargo build --frozen --release
+}
+
+check() {
+    cd "rice-manager-$_upstream"
+    CARGO_TARGET_DIR="$PWD/target" cargo test --frozen --release
+}
+
+package() {
+    cd "rice-manager-$_upstream"
+    install -Dm755 target/release/rice-manager "$pkgdir/usr/bin/rice-manager"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 integrations/rice.vim "$pkgdir/usr/share/rice-manager/rice.vim"
+    cp -r community "$pkgdir/usr/share/rice-manager/"
+}

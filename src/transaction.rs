@@ -48,6 +48,12 @@ pub struct Change {
     pub reload: Desktop,
 }
 
+impl Change {
+    pub fn session_change(&self) -> bool {
+        self.reload == Desktop::Hyprland && self.files.contains_key("hypr/hyprland.lua")
+    }
+}
+
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct State {
     pub active: Active,
@@ -139,7 +145,7 @@ impl Store {
         let effects = &change.target.effects;
         let links = change.target.full() || old.stack.is_some();
         self.verify_files(&change.files, links)?;
-        if !files_only {
+        if !files_only && change.session_change() {
             hypr::stop(old, effects)?;
         }
         for (key, b) in &change.files {
@@ -149,7 +155,9 @@ impl Store {
             }
         }
         if !files_only {
-            if let Some(stack) = &effects.stack {
+            if change.session_change()
+                && let Some(stack) = &effects.stack
+            {
                 hypr::session::reload(stack)?;
             } else {
                 change.reload.reload()?;
@@ -169,7 +177,10 @@ impl Store {
             return Ok(());
         }
         let pending: Pending = read(&path)?;
-        if !files_only && (pending.rollback.target.full() || pending.attempted.stack.is_some()) {
+        if !files_only
+            && pending.rollback.session_change()
+            && (pending.rollback.target.full() || pending.attempted.stack.is_some())
+        {
             hypr::session::unlocked().context("Outside the session use recover --files-only")?;
         }
         self.execute(&pending.rollback,&pending.attempted,files_only)
@@ -209,7 +220,7 @@ impl Store {
                 let mut files = active.originals.clone();
                 let mut originals = Snapshot::new();
                 let mut effects = profile.effects.clone();
-                if effects.stack.is_none() {
+                if effects.stack.is_none() && reload == Desktop::Hyprland {
                     effects.stack = active.base.stack.clone();
                 }
                 let mut incoming: Snapshot = profile
@@ -271,6 +282,17 @@ impl Store {
     }
 
     pub fn apply(&self, switch: Switch, plan: bool, force: bool, json_output: bool) -> Result<()> {
+        self.apply_reviewed(switch, plan, force, json_output, None)
+    }
+
+    pub fn apply_reviewed(
+        &self,
+        switch: Switch,
+        plan: bool,
+        force: bool,
+        json_output: bool,
+        reviewed: Option<&str>,
+    ) -> Result<()> {
         self.idle()?;
         let state = self.state()?;
         let active = &state.active;
@@ -305,7 +327,12 @@ impl Store {
             let status = crate::profiles::status(now, target);
             rows.push(json!({"path":key,"status":status,"dirty":changed,"executable":target.as_ref().is_some_and(|b|b.mode&0o111!=0)}));
         }
-        let report = json!({"name":next.target.name,"reload":next.reload,"mode":next.reload.description(),
+        let id = crate::store::digest(&serde_json::to_vec(&(&state, &next, &live))?);
+        ensure!(
+            reviewed.is_none_or(|approved| approved == id),
+            "Files or profile changed since review. Open the plan again."
+        );
+        let report = json!({"id":id,"name":next.target.name,"reload":next.reload,"mode":next.reload.description(),
             "missing":missing,"dirty":dirty,"files":rows,"full":next.target.effects.stack.is_some(),
             "apps":next.target.effects.apps,"wallpaper":next.target.effects.backend});
         if plan {
@@ -378,7 +405,9 @@ impl Store {
     }
 
     fn preflight(&self, change: &Change, old: &Effects) -> Result<()> {
-        hypr::preflight(self, change, old)?;
+        if change.session_change() {
+            hypr::preflight(self, change, old)?;
+        }
         if change.reload == Desktop::Niri && change.files.contains_key("niri/config.kdl") {
             let stage = tempfile::tempdir()?;
             for (key, blob) in &change.files {

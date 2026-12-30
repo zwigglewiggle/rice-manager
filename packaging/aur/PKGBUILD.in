@@ -1,0 +1,55 @@
+# Rice Manager release tarball, generated from the matching tag.
+pkgname=rice-manager
+pkgver=@PKGVER@
+pkgrel=1
+_upstream=@VERSION@
+pkgdesc='Desktop profile manager with a Rust CLI and Qt gallery'
+arch=('x86_64' 'aarch64')
+url='https://github.com/zwigglewiggle/rice-manager'
+license=('MIT')
+depends=('glibc' 'gcc-libs' 'qt6-base' 'coreutils')
+makedepends=('cargo' 'cmake' 'qt6-tools')
+checkdepends=('vim' 'rsync')
+optdepends=('hyprland: Hyprland sessions'
+            'sway: Sway IPC'
+            'i3-wm: i3 IPC'
+            'niri: Niri validation'
+            'qtile: Qtile IPC'
+            'rsync: import Hyprland component trees'
+            'qt6-imageformats: extra preview image formats'
+            'qt6-wayland: gallery on Wayland'
+            'grim: Wayland screenshots'
+            'maim: X11 screenshots'
+            'scrot: alternative X11 screenshots'
+            'procps-ng: refresh Waybar and Kitty'
+            'vim: optional color integration')
+options=('!lto')
+source=("$url/releases/download/v$_upstream/rice-manager-$_upstream.tar.gz")
+sha256sums=('@SHA256@')
+
+prepare() {
+    cd "rice-manager-$_upstream"
+    cargo fetch --locked
+}
+
+build() {
+    cd "rice-manager-$_upstream"
+    CARGO_TARGET_DIR="$PWD/target" cargo build --frozen --release
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build build
+}
+
+check() {
+    cd "rice-manager-$_upstream"
+    CARGO_TARGET_DIR="$PWD/target" cargo test --frozen --release
+    sh tests/gallery.sh target/release/rice-manager build/rice-gallery
+    sh tests/vim.sh target/release/rice-manager
+}
+
+package() {
+    cd "rice-manager-$_upstream"
+    install -Dm755 target/release/rice-manager "$pkgdir/usr/bin/rice-manager"
+    DESTDIR="$pkgdir" cmake --install build
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

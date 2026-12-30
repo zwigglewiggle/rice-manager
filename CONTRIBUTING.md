@@ -1,55 +1,87 @@
 # Contributing to Rice Manager
 
-Use a feature branch and send a focused pull request against main. Include the
-desktop version, steps to reproduce the issue and the results of your tests.
-Remove usernames, credentials and personal paths from logs and screenshots.
+Issues and small pull requests are welcome. Include the desktop, versions,
+what you expected and a minimal reproduction with synthetic files. Never
+attach a personal store, session log or screenshot without redacting it.
+See [security](SECURITY.md) for private reports.
 
 ## Local checks
 
+Use Rust 1.89 or later, Qt 6 Widgets and LinguistTools, CMake, Clang, rsync,
+Vim and a POSIX shell. Build with Clang for clang-tidy so the compilation
+database only contains options it understands.
+
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked
-cmake -S . -B build
-cmake --build build
+cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ -DRICE_UI_TESTS=ON
+cmake --build build --parallel 3
+clang-format --dry-run --Werror gui/*.cpp gui/*.hpp
+clang-tidy -p build --checks='-*,clang-analyzer-core.*,bugprone-use-after-move,bugprone-unused-return-value' --warnings-as-errors='*' gui/*.cpp
 sh tests/gallery.sh target/debug/rice-manager build/rice-gallery
+bash tests/ui.sh target/debug/rice-manager build/rice-ui-test
+sh tests/vim.sh target/debug/rice-manager
+bash tests/render.sh target/debug/rice-manager build/rice-gallery build/screens
 ```
 
-## Adding a desktop
+The normal suite uses temporary homes and mock IPC. For a real reload test
+install Sway or i3 with Xvfb and run the corresponding command on a Linux
+machine that allows local sockets.
 
-1. Add a variant to Desktop in src/desktop.rs. Keep existing serialized names stable.
-2. Check for the session and its IPC client before modifying files. Use fixed
-   commands and individual arguments. Return errors for failed reloads.
-3. Implement Adapter in src/desktop.rs. The catalog supplies desktop names to the gallery. Document session markers and reload requirements in README.md.
-4. Use temporary directories and fake IPC clients to cover success and rollback
-   in tests/cli.rs. Never use your real desktop in automated tests.
+```sh
+dbus-run-session bash tests/headless.sh target/debug/rice-manager sway
+dbus-run-session bash tests/headless.sh target/debug/rice-manager i3
+```
 
-## Project layout
+For trusted old collections, `bash tests/session-matrix.sh BINARY DIRECTORY`
+copies the source into a temporary home and simulates IPC. It expects the
+original Quickshell layout and the configured polkit agent. It exercises
+migration and file round trips without launching your desktop.
 
-- src/main.rs handles the CLI and launches the optional gallery.
-- src/store.rs owns profile metadata, object storage and the JSON catalog.
-- src/bundle.rs validates and serializes portable file profiles.
-- src/transaction.rs implements switching, undo and recovery.
-- src/desktop.rs isolates session detection and reload behavior.
-- gui/gallery.cpp consumes the catalog and invokes the CLI through QProcess.
+## Code map
 
-The gallery and CLI install together. Keep the CLI usable without Qt.
-Do not commit user profiles, screenshots of private sessions, build artifacts
-or third-party themes without redistribution rights.
+- `src/store.rs` holds private content-addressed objects, path checks,
+  shared read locks and exclusive writes.
+- `src/profiles.rs` expands directory sources and compares snapshots.
+- `src/transaction.rs` prepares file operations, verifies targets, records a
+  journal and handles reload, undo and recovery. Every activation path goes
+  through it. Keep plans deterministic and free of process execution.
+- `src/maintenance.rs` handles named backups, metadata batches and cleanup.
+- `src/bundle.rs` reads and writes bounded portable folders. It must not
+  evaluate profile code or install dependencies.
+- `src/desktop.rs` defines desktop adapters. Add a desktop variant and
+  implement detection, requirements, description and reload. Test absent,
+  ambiguous and matching sessions, failed IPC, reset and recovery. Document
+  which cases were verified against a running compositor.
+- `src/hypr/` contains the trusted full-session adapter, generator and legacy
+  importer. Keep desktop-specific assumptions here.
+- `src/reload.rs` manages optional integrations. Use fixed command argument
+  lists. Keep application errors distinct from compositor errors.
+- `src/schedule.rs` manages only explicitly enabled user timers.
+- `gui/` contains Qt Widgets. Keep backend calls asynchronous. Use structured
+  JSON, plain text for imported strings and translated UI messages.
 
-## Full-profile tests
+Use Qt Linguist to update German translations after changing the interface.
 
-The migration and rollback tests require rsync, coreutils and a POSIX shell.
-They run inside a temporary HOME with stub desktop clients. Keep the tests
-independent of user sessions. The Rust modules under src/collection handle
-Hyprland validation, component selection, service lifecycles and snapshots.
-Use synthetic names and configurations for fixtures.
+```sh
+/usr/lib/qt6/bin/lupdate gui/*.cpp gui/*.hpp -no-obsolete -locations none -ts gui/rice_de.ts
+```
 
-## Arch packaging
+Test both languages at small and large dimensions. `RICE_RENDER=out.png`,
+`RICE_LANG=de`, `RICE_SIZE=720x470` and `RICE_TAB=community` support
+repeatable gallery captures. Use synthetic data for public screenshots.
 
-Keep Cargo.toml, Cargo.lock and packaging/arch/PKGBUILD versions aligned.
-Use a clean checkout and run makepkg in packaging/arch. Test the resulting
-package from the project root using sh tests/arch-package.sh and its path.
-The Arch CI job builds as a non-root user and extracts the package into a
-temporary directory. The test does not require a graphical login.
+## Community bundles
+
+Create a directory in `community/` containing one exported portable bundle.
+Keep the submission small, original or explicitly redistributable. Provide
+clear setup steps for required includes and programs. Include a six-color
+palette and explain which files will change. Omit private paths, credentials,
+machine settings, downloaded scripts, autostart entries and personal photos.
+Inspect every file. The reviewer should be able to reproduce the bundle and
+test import, activation and reset in a disposable home.
+
+By contributing you agree to license your contribution under the repository's
+[MIT license](LICENSE). For releases see [the maintainer checklist](docs/releasing.md).

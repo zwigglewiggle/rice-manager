@@ -1,0 +1,40 @@
+name: Prepare release
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  package:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - run: pacman -Syu --noconfirm --needed git rust cmake qt6-base qt6-tools rsync vim desktop-file-utils github-cli ttf-dejavu
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Produce and verify release archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)" = "$GITHUB_REF_NAME"
+          useradd --create-home builder
+          cp -a . /home/builder/project
+          chown -R builder:builder /home/builder/project
+          runuser -u builder -- bash -ec '
+            cd ~/project
+            bash packaging/release.sh
+            for pkg in rice-manager rice-manager-cli; do
+              (cd "build/release/aur/$pkg" && SRCDEST="$HOME/project/build/release" makepkg --cleanbuild --clean --noconfirm)
+            done
+            bash tests/arch-cli.sh build/release/aur/rice-manager-cli/rice-manager-cli-[0-9]*.pkg.tar.zst
+            sh tests/arch-package.sh build/release/aur/rice-manager/rice-manager-[0-9]*.pkg.tar.zst
+          '
+      - name: Create draft for maintainer review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd /home/builder/project/build/release
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes *.tar.gz SHA256SUMS

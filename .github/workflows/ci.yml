@@ -18,8 +18,9 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked
-      - run: cmake -S . -B build && cmake --build build --parallel 2
+      - run: cmake -S . -B build -DRICE_UI_TESTS=ON && cmake --build build --parallel 2
       - run: sh tests/gallery.sh target/debug/rice-manager build/rice-gallery
+      - run: bash tests/ui.sh target/debug/rice-manager build/rice-ui-test
       - run: sh tests/vim.sh target/debug/rice-manager
       - run: bash tests/render.sh target/debug/rice-manager build/rice-gallery build/screens
 
@@ -42,7 +43,7 @@ jobs:
         run: |
           runuser -u builder -- bash -ec '
             cd ~/project
-            clang-format --dry-run --Werror gui/*.cpp gui/*.hpp
+            clang-format --dry-run --Werror gui/*.cpp gui/*.hpp tests/ui.cpp
             cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++
             cmake --build build --parallel 2
             clang-tidy -p build --checks="-*,clang-analyzer-core.*,bugprone-use-after-move,bugprone-unused-return-value" --warnings-as-errors="*" gui/*.cpp

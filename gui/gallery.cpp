@@ -137,7 +137,7 @@ void Gallery::rebuild(const QString &target) {
         QIcon icon(thumb);
         icon.addPixmap(thumb, QIcon::Selected);
         auto it = new QListWidgetItem(icon, n + (r["fav"].toBool() ? "  ★" : ""), list);
-        it->setSizeHint({215, 62});
+        it->setSizeHint({215, height() < 510 ? 50 : 62});
         it->setData(Qt::UserRole, r);
         it->setToolTip(n + "  ·  " + str(r, "detail"));
         if (local->isChecked() && n == active)
@@ -268,7 +268,7 @@ void Gallery::action(const QStringList &args) {
             }
             auto command = Dialogs::plan(this, report, args);
             if (!command.isEmpty())
-                mutate(command);
+                mutate(command << "--reviewed" << str(report, "id"));
         },
         true);
 }
@@ -347,9 +347,10 @@ void Gallery::exportBundle() {
             auto review = QJsonDocument::fromJson(out).object();
             if (!review["files"].isArray() || !Dialogs::review(this, review, true))
                 return;
-            invoke(args, [this, folder](const QByteArray &) {
-                QMessageBox::information(this, tr("Export"), tr("Saved in %1").arg(folder));
-            });
+            invoke(args + QStringList{"--reviewed", str(review, "id")},
+                   [this, folder](const QByteArray &) {
+                       QMessageBox::information(this, tr("Export"), tr("Saved in %1").arg(folder));
+                   });
         },
         true);
 }

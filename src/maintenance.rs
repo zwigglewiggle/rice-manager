@@ -156,6 +156,7 @@ impl Store {
         self.idle()?;
         let profile = self.load(name, true)?;
         let mut batch = Batch::default();
+        self.edit_schedule(name, new, &mut batch)?;
         let mut state = self.state()?;
         if let Some(new) = new {
             ensure!(!self.manifest(new)?.try_exists()?, "Name in use");
@@ -191,7 +192,6 @@ impl Store {
             fav.insert(n.to_owned());
         }
         batch.set("favorites.json", &fav)?;
-        self.edit_schedule(name, new, &mut batch)?;
         batch.set("state.json", &state)?;
         batch.remove(&format!("profiles/{name}.json"));
         self.commit(batch)?;

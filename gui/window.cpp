@@ -57,6 +57,14 @@ void Gallery::showMenu() {
 void Gallery::setup() {
     setObjectName("root");
     setWindowTitle("Rice Manager");
+    list->setObjectName("profiles");
+    query->setObjectName("search");
+    apply->setAccessibleName(tr("Apply profile"));
+    star->setObjectName("favorite");
+    filter->setObjectName("favoritesOnly");
+    undo->setObjectName("undo");
+    discover->setAccessibleName(tr("Community"));
+    local->setAccessibleName(tr("My profiles"));
     setWindowIcon(QIcon(brandIcon(64)));
     resize(1060, 690);
     setMinimumSize(720, 470);

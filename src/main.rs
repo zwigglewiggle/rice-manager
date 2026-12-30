@@ -87,6 +87,8 @@ enum Action {
         files: Vec<String>,
         #[arg(long)]
         dry_run: bool,
+        #[arg(long)]
+        reviewed: Option<String>,
     },
     /// Browse installed community bundles without applying anything.
     Community,
@@ -124,14 +126,20 @@ enum Action {
         name: String,
         #[arg(long)]
         force: bool,
+        #[arg(long)]
+        reviewed: Option<String>,
     },
     Undo {
         #[arg(long)]
         force: bool,
+        #[arg(long)]
+        reviewed: Option<String>,
     },
     Reset {
         #[arg(long)]
         force: bool,
+        #[arg(long)]
+        reviewed: Option<String>,
     },
     /// Restore an interrupted transaction. Use --files-only from a TTY.
     Recover {
@@ -163,6 +171,8 @@ enum Action {
         name: String,
         #[arg(long)]
         force: bool,
+        #[arg(long)]
+        reviewed: Option<String>,
     },
     ForgetBackup {
         name: String,
@@ -307,7 +317,16 @@ fn main() -> Result<()> {
             folder,
             files,
             dry_run,
-        } => bundle::export(&store, &name, &folder, files, dry_run, structured)?,
+            reviewed,
+        } => bundle::export(
+            &store,
+            &name,
+            &folder,
+            files,
+            dry_run,
+            structured,
+            reviewed.as_deref(),
+        )?,
         Community => {
             let items = bundle::community(&store)?;
             if structured {
@@ -450,10 +469,34 @@ fn main() -> Result<()> {
             };
             store.apply(Switch::Profile(names[index].clone()), false, force, false)?;
         }
-        Use { name, force } => store.apply(Switch::Profile(name), false, force, false)?,
-        Undo { force } => store.apply(Switch::Undo, false, force, false)?,
-        Reset { force } => store.apply(Switch::Reset, false, force, false)?,
-        Restore { name, force } => store.apply(Switch::Restore(name), false, force, false)?,
+        Use {
+            name,
+            force,
+            reviewed,
+        } => store.apply_reviewed(
+            Switch::Profile(name),
+            false,
+            force,
+            false,
+            reviewed.as_deref(),
+        )?,
+        Undo { force, reviewed } => {
+            store.apply_reviewed(Switch::Undo, false, force, false, reviewed.as_deref())?
+        }
+        Reset { force, reviewed } => {
+            store.apply_reviewed(Switch::Reset, false, force, false, reviewed.as_deref())?
+        }
+        Restore {
+            name,
+            force,
+            reviewed,
+        } => store.apply_reviewed(
+            Switch::Restore(name),
+            false,
+            force,
+            false,
+            reviewed.as_deref(),
+        )?,
         Recover { files_only } => store.recover(files_only)?,
         Diff { name, text } => store.diff(name, text, structured)?,
         Update { name } => store.update(&name.map_or_else(current, Ok)?)?,

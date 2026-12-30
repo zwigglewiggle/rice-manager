@@ -375,6 +375,7 @@ pub fn export(
     keys: Vec<String>,
     dry_run: bool,
     as_json: bool,
+    reviewed: Option<&str>,
 ) -> Result<()> {
     ensure!(
         dry_run || !dst.try_exists()? && !dst.is_symlink(),
@@ -443,6 +444,10 @@ pub fn export(
     };
     bundle.validate()?;
     let data = toml::to_string(&bundle.manifest)?;
+    ensure!(
+        reviewed.is_none_or(|id| id == digest(data.as_bytes())),
+        "Profile changed since review"
+    );
     ensure!(data.len() <= 1024 * 1024, "Manifest too large");
     if as_json {
         println!("{}", bundle.report(false));

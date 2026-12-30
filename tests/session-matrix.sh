@@ -62,5 +62,14 @@ done < <("$bin" list)
 snapshot > "$HOME/after"
 diff -u "$HOME/before" "$HOME/after"
 "$bin" restore pre-migration
+for bundle in community/*/; do
+    "$bin" import "$bundle"
+done
+"$bin" use 'Tidal Glass'
+"$bin" use 'Plum Dusk'
+"$bin" reset
+snapshot > "$HOME/after"
+diff -u "$HOME/before" "$HOME/after"
+"$bin" use "$current"
 "$bin" gc --dry-run --json | jq '.bytes'
 echo 'Session matrix passed'

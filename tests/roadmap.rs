@@ -363,3 +363,50 @@ fn schedule_uses_real_binary_and_renames_references() {
     h.ok(&["schedule-off"]);
     assert!(!h.cfg("systemd/user/rice-day-night.timer").exists());
 }
+
+#[test]
+fn stale_switch_and_export_reviews_are_rejected() {
+    let h = Home::new();
+    h.pair();
+    let plan = h.json(&["plan", "B", "--json"]);
+    let id = plan["id"].as_str().unwrap();
+    h.file("theme", "after review");
+    assert!(
+        h.fail(&["use", "B", "--force", "--reviewed", id])
+            .contains("since review")
+    );
+    assert_eq!(h.read("theme"), "after review");
+    let r = h.json(&["export", "A", "share", "--dry-run", "--json"]);
+    let id = r["id"].as_str().unwrap();
+    h.ok(&["update", "A"]);
+    h.fail(&["export", "A", "share", "--reviewed", id]);
+    assert!(!h.path("share").exists());
+    let id = h.json(&["plan", "B", "--json"]);
+    h.ok(&["use", "B", "--reviewed", id["id"].as_str().unwrap()]);
+    assert_eq!(h.read("theme"), "B");
+}
+#[test]
+fn interrupted_metadata_batch_replays_before_writing() {
+    let h = Home::new();
+    h.pair();
+    fs::write(h.store("maintenance.json"), r#"{"favorites.json":["A"]}"#).unwrap();
+    h.fail(&["list"]);
+    h.ok(&["recover"]);
+    assert_eq!(h.json(&["catalog"])["items"][0]["fav"], true);
+    assert!(!h.store("maintenance.json").exists());
+}
+
+#[test]
+fn validate_niri_candidate_before_writing() {
+    let h = Home::new();
+    h.file("niri/config.kdl", "bad");
+    h.stub(
+        "niri",
+        "test \"$1\" = validate && test \"$2\" = -c && exit 1\nexit 0",
+    );
+    h.ok(&["save", "Bad", "--wm", "niri", "niri/"]);
+    h.file("niri/config.kdl", "good");
+    h.run(&["use", "Bad"], &[("NIRI_SOCKET", "test")], false);
+    assert_eq!(h.read("niri/config.kdl"), "good");
+    assert!(!h.store("pending.json").exists());
+}
