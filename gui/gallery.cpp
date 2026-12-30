@@ -1,338 +1,355 @@
-#include <QtWidgets>
-using Row=QJsonObject;
-static QString backend;
-static QString str(Row r,QString k){return r.value(k).toString();}
-static QColor color(Row r,int i){
-    auto c=QColor(r["palette"].toArray().at(i).toString());
-    return c.isValid()?c:QColor("#94929e");
-}
-static QPixmap picture(QString path,int w){
-    if(path.isEmpty())return {};
-    QString key=path+QString::number(w)+QString::number(QFileInfo(path).lastModified().toMSecsSinceEpoch());
-    QPixmap pm;if(QPixmapCache::find(key,&pm))return pm;
-    QImageReader reader(path);reader.setAutoTransform(true);
-    QSize s=reader.size();if(s.width()>w)reader.setScaledSize(QSize(w,qMax(1,s.height()*w/s.width())));
-    pm=QPixmap::fromImage(reader.read());QPixmapCache::insert(key,pm);return pm;
-}
-static QPixmap scene(Row row,int w,bool plain=false){
-    bool photo=!plain&&!str(row,"photo").isEmpty();
-    QPixmap frame(w,w*9/16);frame.fill(color(row,0));
-    QPainter p(&frame);p.setRenderHints(QPainter::Antialiasing|QPainter::SmoothPixmapTransform);
-    QPixmap pic=picture(str(row,photo?"photo":"wall"),w*2);
-    if(!pic.isNull()){
-        auto scaled=pic.scaled(frame.size(),Qt::KeepAspectRatioByExpanding,Qt::SmoothTransformation);
-        p.drawPixmap((w-scaled.width())/2,(frame.height()-scaled.height())/2,scaled);
-    }
-    if(plain||photo)return frame;
-    p.scale(w/960.,w/960.);
-    QColor bg=color(row,0),fg=color(row,1),ac=color(row,2);
-    auto box=[&](int x,int y,int a,int b,int r,QColor c){
-        p.setPen(Qt::NoPen);p.setBrush(c);p.drawRoundedRect(QRectF(x,y,a,b),r,r);
-    };
-    auto label=[&](int x,int y,QString t,QColor c,int size=15){
-        QFont font("Noto Sans Mono");font.setPixelSize(size);font.setWeight(QFont::Medium);
-        p.setFont(font);p.setPen(c);p.drawText(x,y,t);
-    };
-    QString pos=str(row,"pos");
-    if(pos=="links"){
-        box(0,0,35,540,0,bg);label(9,24,"◈",ac,18);
-        for(int i=1;i<=5;i++)label(12,117+i*32,QString::number(i),i==1?ac:fg);
-        label(8,490,"10",fg);label(8,508,"42",fg);
-    }else if(pos=="oben"||pos=="unten"){
-        int m=row["floating"].toBool()?10:0;
-        int y=pos=="oben"?m:506-m;
-        box(m,y,960-2*m,34,m+0,bg);
-        if(row["waffle"].toBool()){
-            for(int i=0;i<6;i++)box(377+i*36,y+7,20,20,4,color(row,i%5+1));
-        }else{
-            label(15+m,y+23,"◈   1   2   3   4   5",ac);
-            label(414,y+22,"Mi   10:42",fg);
-        }
-        label(793-m,y+22,row["waffle"].toBool()?"Wi-Fi   76%   10:42":"Wi-Fi     76%    EN",fg,13);
-    }
-    if(row["dock"].toBool()){
-        box(352,482,256,47,19,bg);
-        for(int j=0;j<6;j++)box(367+j*40,492,26,26,8,color(row,1+j%5));
-    }
-    int x=(pos=="links"?36:0)+24+row["gap"].toInt(),y=284;
-    int r=qBound(0,row["radius"].toInt(),34);
-    int line=qBound(0,row["border"].toInt(),5);
-    QColor shade(0,0,0,60);box(x+3,y+5,322,151,r,shade);
-    box(x,y,322,151,r,ac);bg.setAlpha(247);
-    box(x+line,y+line,322-2*line,151-2*line,r,bg);
-    label(x+20,y+35,"~  fastfetch",fg,16);
-    label(x+20,y+66,"Arch Linux",ac,20);
-    label(x+20,y+92,str(row,"detail"),fg,15);
-    for(int j=0;j<5;j++)box(x+21+j*37,y+111,35,14,2,color(row,j+1));
-    return frame;
-}
-class Gallery:public QWidget{
-    QListWidget *list=new QListWidget;
-    QLineEdit *query=new QLineEdit;
-    QLabel *art=new QLabel,*title=new QLabel,*detail=new QLabel,*sub=new QLabel,*status=new QLabel,*count=new QLabel,*tones=new QLabel;
-    QPushButton *apply=new QPushButton("Übernehmen"),*star=new QPushButton,*filter=new QPushButton("☆"),*undo=new QPushButton("Rückgängig"),*wall=new QPushButton("Simulation"),*tools=new QPushButton("Profil speichern …");
-    QJsonArray rows;
-    QString active;
-    QStringList desktops;
-    QString detected;
-    bool busy=false;
-    Row row(){return list->currentItem()?list->currentItem()->data(Qt::UserRole).toJsonObject():Row{};}
-    void error(QString e){QMessageBox::warning(this,"Rice",e.left(900));}
-    bool invoke(const QStringList &args,QString &output){
-        QProcess proc;
-        proc.start(backend,args);
-        if(!proc.waitForFinished(-1)||proc.exitStatus()!=QProcess::NormalExit||proc.exitCode()!=0){
-            error(QString::fromUtf8(proc.readAllStandardError()));return false;
-        }
-        output=QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
-        return true;
-    }
-    void importBundle(){
-        auto folder=QFileDialog::getExistingDirectory(this,"Ordner mit rice.toml wählen");
-        if(folder.isEmpty())return;
-        QString report;
-        if(!invoke({"inspect",folder},report))return;
-        QMessageBox review(QMessageBox::Question,"Profil importieren",
-            "Profil nur speichern? Prüfe fremde Konfigurationen vor dem Aktivieren.",
-            QMessageBox::Yes|QMessageBox::Cancel,this);
-        review.setDefaultButton(QMessageBox::Cancel);
-        review.setTextFormat(Qt::PlainText);
-        review.setInformativeText(report.left(600));
-        review.setDetailedText(report);
-        if(review.exec()!=QMessageBox::Yes)return;
-        auto name=QInputDialog::getText(this,"Import","Profilname",QLineEdit::Normal,
-            report.section(" · ",0,0)).trimmed();
-        if(name.isEmpty()||!invoke({"import",folder,"--name",name},report))return;
-        filter->setChecked(false);query->clear();load(name);
-    }
-    void exportBundle(){
-        if(row().isEmpty())return;
-        const auto name=str(row(),"name");
-        QStringList selected;
-        if(row()["imported"].toBool()){
-            QString root=str(row(),"config_dir");
-            if(root.isEmpty())return;
-            auto files=QFileDialog::getOpenFileNames(this,"Dateien aus dem Profil auswählen",root);
-            if(files.isEmpty())return;
-            for(const auto &file:files)selected<<"--file"<<QDir(root).relativeFilePath(file);
-        }
-        auto dir=QFileDialog::getExistingDirectory(this,"Zielordner für neuen Profilordner auswählen");
-        if(dir.isEmpty())return;
-        auto folder=QDir(dir).filePath(name);
-        QStringList args{"export",name,folder};
-        QString report;
-        if(!invoke(args+selected,report))return;
-        QMessageBox::information(this,"Export","Gespeichert in "+folder+
-            "\nPrüfe vor der Weitergabe persönliche Daten, Pfade und Nutzungsrechte.");
-    }
-    void load(QString target){
-        QProcess pr;pr.start(backend,{"catalog"});
-        if(!pr.waitForFinished(15000)||pr.exitCode()!=0){error(QString::fromUtf8(pr.readAllStandardError()));return;}
-        Row data=QJsonDocument::fromJson(pr.readAllStandardOutput()).object();
-        active=str(data,"current");rows=data["items"].toArray();
-        desktops.clear();for(auto wm:data["desktops"].toArray())desktops<<wm.toString();
-        detected=str(data,"detected");
-        undo->setEnabled(data["undo"].toBool());undo->setToolTip("Letzten Profilwechsel zurücknehmen");
-        status->setText("●  Aktiv    "+active);
-        rebuild(target.isEmpty()?active:target);
-    }
-    void rebuild(QString target){
-        QSignalBlocker block(list);list->clear();int select=0;
-        for(auto item:rows){
-            Row r=item.toObject();QString n=str(r,"name");
-            if(filter->isChecked()&&!r["fav"].toBool())continue;
-            if(!(n+" "+str(r,"detail")).contains(query->text().trimmed(),Qt::CaseInsensitive))continue;
-            if(n==target)select=list->count();
-            QPixmap thumb=scene(r,144);QIcon icon(thumb);icon.addPixmap(thumb,QIcon::Selected);
-            auto it=new QListWidgetItem(icon,n+(r["fav"].toBool()?"  ★":""),list);
-            it->setSizeHint({238,55});it->setData(Qt::UserRole,r);
-            it->setToolTip(n+"  ·  "+str(r,"detail"));
-            if(n==active)it->setForeground(QColor("#a3e6c6"));
-        }
-        if(list->count())list->setCurrentRow(select);
-        count->setText(QString::number(list->count())+" Profile");updateView();
-    }
-    void updateView(){
-        Row r=row();bool valid=!r.isEmpty();
-        star->setEnabled(valid);wall->setVisible(valid&&(!str(r,"photo").isEmpty()||!str(r,"wall").isEmpty()));
-        wall->setText(str(r,"photo").isEmpty()?"Nur Bild":"Simulation");
-        star->setText(r["fav"].toBool()?"★":"☆");
-        auto name=str(r,"name");
-        title->setText(valid?name:"Keine Treffer");
-        auto absent=r["missing"].toArray().toVariantList();
-        QStringList missing;for(auto x:absent)missing<<x.toString();
-        apply->setEnabled(valid&&missing.isEmpty()&&!busy);
-        apply->setText(name==active?"Neu anwenden":"Übernehmen");
-        art->clear();tones->clear();
-        if(!valid){detail->setText("Profil speichern oder Filter ändern");sub->clear();return;}
-        bool simple=wall->isChecked()&&!wall->isHidden();
-        bool imageOnly=simple&&str(r,"photo").isEmpty();
-        if(simple)r["photo"]="";
-        art->setPixmap(scene(r,1120,imageOnly).scaled(560,315,Qt::KeepAspectRatio,Qt::SmoothTransformation));
-        bool simulated=wall->isChecked()||str(r,"photo").isEmpty();
-        detail->setText(str(r,"detail")+(r["imported"].toBool()?"  ·  Hyprland-Profil":""));
-        QString label=r["imported"].toBool()?"Simulation mit Profilfarben":"Beispielansicht · Farben und Layout sind Platzhalter";
-        if(imageOnly)label="Hintergrundbild";
-        sub->setText(missing.isEmpty()?(simulated?label:"Gespeichertes Bildschirmfoto"):"Fehlt: "+missing.join(", "));
-        tones->setVisible(simulated);
-        QPixmap pal(186,24);pal.fill(Qt::transparent);QPainter p(&pal);
-        p.setRenderHint(QPainter::Antialiasing);QStringList colors;
-        for(int i=0;i<6;i++){QColor c=color(r,i);colors<<c.name();p.setBrush(c);p.setPen(QColor("#6b7182"));p.drawRoundedRect(1+31*i,1,25,21,6,6);}
-        p.end();tones->setPixmap(pal);tones->setToolTip(colors.join("  "));
-    }
-    void action(QString op){
-        if(busy)return;
-        QString name=str(row(),"name");
-        if(op=="use"||op=="undo"){
-            QMessageBox prompt(QMessageBox::Question,"Rice Manager",
-                "Konfigurationsdateien ersetzen und die Sitzung neu laden?",
-                QMessageBox::Yes|QMessageBox::No,this);
-            prompt.setDefaultButton(QMessageBox::No);
-            prompt.setTextFormat(Qt::PlainText);
-            if(op=="use"){
-                QProcess plan;
-                plan.start(backend,{"plan",name});
-                if(!plan.waitForFinished(15000)||plan.exitCode()!=0){
-                    error(QString::fromUtf8(plan.readAllStandardError()));
-                    return;
-                }
-                prompt.setInformativeText("Nur vertrauenswürdige Profile anwenden.\n"+
-                    QString::fromUtf8(plan.readAllStandardOutput()).left(800));
-            }
-            if(prompt.exec()!=QMessageBox::Yes)return;
-        }
-        QStringList args{op};if(op=="favorite"||op=="use")args<<name;
-        busy=true;setEnabled(false);status->setText("Bitte warten …");
+#include "gallery.hpp"
+#include "dialogs.hpp"
 
-        auto pr=new QProcess(this);
-        connect(pr,&QProcess::finished,this,[=,this](int code,QProcess::ExitStatus){
-            busy=false;setEnabled(true);
-            if(code)error(QString::fromUtf8(pr->readAllStandardError()).trimmed());
-            if(!code&&(op=="use"||op=="undo")){query->clear();filter->setChecked(false);}
-            load(op=="favorite"||code?name:QString());pr->deleteLater();
-            if(!code&&(op=="use"||op=="undo"))close();
-        });
-        pr->start(backend,args);
+Row Gallery::row() const {
+    return list->currentItem() ? list->currentItem()->data(Qt::UserRole).toJsonObject() : Row{};
+}
+
+Gallery::Gallery(const QString &target) {
+    setup();
+    switchTab(qEnvironmentVariable("RICE_TAB") == "community");
+    load(target);
+}
+
+void Gallery::handleError(const QString &msg) {
+    if (qEnvironmentVariableIsSet("RICE_RENDER")) {
+        qWarning().noquote() << msg;
+        QCoreApplication::exit(1);
+        return;
     }
-    void moveBy(int i){if(list->count())list->setCurrentRow((list->currentRow()+list->count()+i)%list->count());}
-    void closeEvent(QCloseEvent*e)override{if(busy)e->ignore();else e->accept();}
-public:
-    Gallery(QString target){
-        setWindowTitle("Rice Manager");setObjectName("root");setFixedSize(904,602);
-        setStyleSheet(R"(
-        QWidget {color:#edeff5; font:14px "Noto Sans";}
-        #root {background:#15171e;}
-        #brand {font: bold 24px "Noto Sans"; color:#a3e6c6;}
-        #title {font:bold 23px "Noto Sans";}
-        #quiet {color:#a6acbc;font-size:13px;}
-        #status {color:#a3e6c6;}
-        QLineEdit,QPushButton {background:#252933;border:1px solid #373c49;border-radius:9px;padding:8px 12px;}
-        QLineEdit:focus,QPushButton:focus {border:1px solid #8bc7ad;}
-        QPushButton:hover {background:#343946;}
-        QPushButton:checked {color:#ffdc91;background:#433c32;}
-        QPushButton:disabled {color:#7d8290;}
-        QPushButton#go {background:#a3e6c6;border:none;color:#14251e;font-weight:bold;padding:11px 22px;}
-        QPushButton#go:hover {background:#c2f5de;}
-        QPushButton#go:disabled {background:#44504f;color:#c0c5c6;}
-        QListWidget {background:transparent;outline:0;border:none;}
-        QListWidget::item {border-radius:8px;padding:0 6px;}
-        QListWidget::item:hover {background:#222630;}
-        QListWidget::item:selected {background:#323847;color:#fff;}
-        QToolTip {color:white;background:#242833;border:1px solid #494d5c;}
-        )");
-        auto main=new QVBoxLayout(this);main->setContentsMargins(25,18,25,20);main->setSpacing(13);
-        auto top=new QHBoxLayout;main->addLayout(top);
-        auto brand=new QLabel("Rice");brand->setObjectName("brand");top->addWidget(brand);top->addSpacing(10);
-        count->setObjectName("quiet");top->addWidget(count);top->addStretch();
-        status->setObjectName("status");top->addWidget(status);top->addSpacing(15);
-        top->addWidget(undo);top->addWidget(tools);
-        auto body=new QHBoxLayout;body->setSpacing(22);main->addLayout(body,1);
-        auto left=new QVBoxLayout;left->setSpacing(9);body->addLayout(left,1);
-        auto find=new QHBoxLayout;left->addLayout(find);
-        query->setPlaceholderText("Profile suchen …");query->setClearButtonEnabled(true);find->addWidget(query);
-        filter->setCheckable(true);filter->setToolTip("Nur Favoriten");filter->setFixedWidth(43);find->addWidget(filter);
-        list->setIconSize({66,38});list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);list->setSpacing(2);
-        left->addWidget(list,1);
-        auto hints=new QLabel("↑ ↓  Blättern      Strg + F  Suche");hints->setObjectName("quiet");left->addWidget(hints);
-        auto right=new QVBoxLayout;body->addLayout(right);right->setSpacing(10);
-        auto head=new QHBoxLayout;right->addLayout(head);
-        title->setObjectName("title");head->addWidget(title,1);
-        star->setToolTip("Favorit umschalten");star->setFixedWidth(43);head->addWidget(star);
-        wall->setCheckable(true);head->addWidget(wall);
-        for(auto l:{title,status,sub,detail})l->setTextFormat(Qt::PlainText);
-        detail->setObjectName("quiet");right->addWidget(detail);
-        art->setFixedSize(560,315);art->setStyleSheet("background:#222630");right->addWidget(art);
-        sub->setFixedWidth(560);sub->setWordWrap(true);sub->setObjectName("quiet");right->addWidget(sub);right->addStretch();
-        auto foot=new QHBoxLayout;right->addLayout(foot);foot->addWidget(tones);foot->addStretch();
-        for(int i:{-1,1}){
-            auto b=new QPushButton(i==-1?"←":"→");b->setFixedWidth(43);
-            connect(b,&QPushButton::clicked,this,[=,this]{moveBy(i);});foot->addWidget(b);
+    Dialogs::report(this, tr("Rice Manager · Error"), msg);
+}
+
+void Gallery::invoke(const QStringList &args, Done onSuccess, bool readOnly) {
+    if (busy || args.isEmpty())
+        return;
+    busy = true;
+    setEnabled(false);
+    status->setText(tr("Working…"));
+    auto job = new QProcess(this);
+    auto end = [this, job] {
+        job->deleteLater();
+        if (isHidden())
+            show();
+        busy = false;
+        setEnabled(true);
+        fitLabels();
+    };
+    connect(job, &QProcess::errorOccurred, this, [this, end, job](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) {
+            end();
+            handleError(job->errorString());
         }
-        apply->setObjectName("go");foot->addWidget(apply);
-        connect(list,&QListWidget::currentRowChanged,this,[this]{updateView();});
-        connect(filter,&QPushButton::toggled,this,[this]{rebuild(str(row(),"name"));});
-        connect(query,&QLineEdit::textChanged,this,[this]{rebuild(str(row(),"name"));});
-        connect(wall,&QPushButton::toggled,this,[this]{updateView();});
-        connect(apply,&QPushButton::clicked,this,[this]{action("use");});
-        tools->setText("Profile");
-        auto menu=new QMenu(tools);tools->setMenu(menu);
-        menu->addAction("Importieren …",this,[this]{importBundle();});
-        menu->addAction("Exportieren …",this,[this]{exportBundle();});
-        menu->addSeparator();
-        menu->addAction("Profil speichern …",this,[this]{
-            QString name=QInputDialog::getText(this,"Profil speichern","Name des neuen Profils").trimmed();
-            if(name.isEmpty())return;
-            bool full=false;
-            for(const auto &item:rows){
-                auto entry=item.toObject();
-                if(str(entry,"name")==name){error("Name bereits vergeben");return;}
-                if(str(entry,"name")==active)full=entry["imported"].toBool();
+    });
+    connect(
+        job, &QProcess::finished, this,
+        [this, onSuccess, job, end](int code, QProcess::ExitStatus exit) {
+            const auto err = QString::fromUtf8(job->readAllStandardError()).trimmed();
+            auto out = job->readAllStandardOutput();
+            end();
+            if (code != 0 || exit != QProcess::NormalExit) {
+                handleError(
+                    err.isEmpty()
+                        ? tr("The operation stopped. Check the store and run recovery if needed.")
+                        : err);
+                if (!qEnvironmentVariableIsSet("RICE_RENDER") &&
+                    job->arguments().value(0) != "catalog")
+                    load(str(row(), "name"));
+                return;
             }
-            if(full){
-                auto choice=QMessageBox::question(this,"Hyprland-Profil",
-                    "Aktuellen Rice vollständig speichern? Mit Nein wählst du einzelne Dateien aus.",
-                    QMessageBox::Yes|QMessageBox::No|QMessageBox::Cancel,QMessageBox::Cancel);
-                if(choice==QMessageBox::Cancel)return;
-                if(choice==QMessageBox::Yes){
-                    QProcess save;save.start(backend,{"full","save",name});
-                    if(!save.waitForFinished(-1)||save.exitCode()!=0)error(QString::fromUtf8(save.readAllStandardError()));
-                    else load(name);
-                    return;
-                }
-            }
-            QString wm=QInputDialog::getItem(this,"Window Manager","Sitzung",desktops,qMax(0,int(desktops.indexOf(detected))),false);
-            if(wm.isEmpty())return;
-            QString root=qEnvironmentVariable("XDG_CONFIG_HOME",QDir::homePath()+"/.config");
-            QStringList files=QFileDialog::getOpenFileNames(this,"Konfigurationsdateien auswählen",root);
-            if(files.isEmpty())return;
-            QStringList args{"save",name,"--wm",wm,"--"};
-            for(const auto &file:files)args<<QDir(root).relativeFilePath(file);
-            QProcess proc;proc.start(backend,args);
-            if(!proc.waitForFinished(-1)||proc.exitCode()!=0)error(QString::fromUtf8(proc.readAllStandardError()));
-            else load(name);
+            if (!err.isEmpty() && !qEnvironmentVariableIsSet("RICE_RENDER"))
+                Dialogs::report(this, tr("Warnings"), err);
+            onSuccess(out);
         });
-        connect(star,&QPushButton::clicked,this,[this]{action("favorite");});
-        connect(undo,&QPushButton::clicked,this,[this]{action("undo");});
-        new QShortcut(QKeySequence::Find,this,[this]{query->setFocus();query->selectAll();});
-        new QShortcut(QKeySequence(Qt::Key_Escape),this,[this]{close();});
-        for(int i:{-1,1})new QShortcut(QKeySequence(i==-1?Qt::Key_Left:Qt::Key_Right),list,[this,i]{moveBy(i);},Qt::WidgetShortcut);
-        connect(query,&QLineEdit::returnPressed,this,[this]{list->setFocus();});
-        new QShortcut(QKeySequence(Qt::Key_Return),list,[this]{if(apply->isEnabled())action("use");},Qt::WidgetShortcut);
-        load(target);list->setFocus();
+    // Never terminate a write transaction from a UI timeout.
+    if (readOnly)
+        QTimer::singleShot(60000, job, [job] {
+            if (job->state() != QProcess::NotRunning)
+                job->kill();
+        });
+    job->start(QCoreApplication::applicationDirPath() + "/rice-manager", args);
+}
+
+void Gallery::mutate(const QStringList &args, const QString &target) {
+    invoke(args, [this, target](const QByteArray &) {
+        switchTab(false);
+        query->clear();
+        filter->setChecked(false);
+        load(target);
+    });
+}
+
+void Gallery::switchTab(bool community) {
+    discover->setChecked(community);
+    local->setChecked(!community);
+    filter->setVisible(!community);
+    query->clear();
+}
+
+void Gallery::load(const QString &target) {
+    invoke(
+        {"catalog"},
+        [this, target](const QByteArray &content) {
+            catalog = QJsonDocument::fromJson(content).object();
+            if (!catalog["items"].isArray()) {
+                handleError(tr("Invalid catalog response"));
+                return;
+            }
+            active = str(catalog, "current");
+            undo->setEnabled(catalog["undo"].toBool());
+            recover->setVisible(catalog["pending"].toBool());
+            migrate->setVisible(catalog["migration_available"].toBool());
+            auto showItems = [this, target](const QJsonArray &items) {
+                rows = items;
+                fitLabels();
+                rebuild(target.isEmpty() ? active : target);
+                list->setFocus();
+                emit loaded();
+            };
+            if (discover->isChecked()) {
+                invoke(
+                    {"community", "--json"},
+                    [showItems](const QByteArray &c) {
+                        showItems(QJsonDocument::fromJson(c).array());
+                    },
+                    true);
+            } else
+                showItems(catalog["items"].toArray());
+        },
+        true);
+}
+
+void Gallery::rebuild(const QString &target) {
+    QSignalBlocker block(list);
+    list->clear();
+    int select = 0;
+    for (const auto item : rows) {
+        Row r = item.toObject();
+        const auto n = str(r, "name");
+        if (local->isChecked() && filter->isChecked() && !r["fav"].toBool())
+            continue;
+        if (!(n + " " + str(r, "detail") + " " + str(r, "wm"))
+                 .contains(query->text().trimmed(), Qt::CaseInsensitive))
+            continue;
+        if (n == target)
+            select = list->count();
+        QPixmap thumb = scene(r, 172);
+        QIcon icon(thumb);
+        icon.addPixmap(thumb, QIcon::Selected);
+        auto it = new QListWidgetItem(icon, n + (r["fav"].toBool() ? "  ★" : ""), list);
+        it->setSizeHint({215, 62});
+        it->setData(Qt::UserRole, r);
+        it->setToolTip(n + "  ·  " + str(r, "detail"));
+        if (local->isChecked() && n == active)
+            it->setForeground(QColor("#a3e6c6"));
     }
-};
-int main(int argc,char**argv){
-    QApplication app(argc,argv);
-    backend=QCoreApplication::applicationDirPath()+"/rice-manager";
-    if(!QFileInfo(backend).isExecutable()){
-        qCritical()<<"Install rice-manager next to rice-gallery";
-        return 1;
+    if (list->count())
+        list->setCurrentRow(select);
+    count->setText(tr("Profiles  /  %1").arg(list->count()));
+    updateView();
+}
+
+void Gallery::updateView() {
+    Row r = row();
+    const bool valid = !r.isEmpty(), community = discover->isChecked();
+    panel->setVisible(valid);
+    welcome->setVisible(!valid);
+    if (!valid) {
+        hint->setText(
+            !rows.isEmpty()
+                ? tr("No matches. Try a different search or clear the favorites filter.")
+            : community
+                ? tr("No community bundles found. Install the community folder or add a local "
+                     "bundle.")
+                : tr("Save your current setup first. Choose configuration files, a desktop and an "
+                     "optional screenshot. You can also import a reviewed community profile."));
+        return;
     }
-    app.setStyle("Fusion");QPixmapCache::setCacheLimit(90000);
-    auto args=app.arguments();
-    Gallery w(args.value(1));w.show();
-    if(qEnvironmentVariableIsSet("RICE_RENDER")){
-        app.processEvents();return w.grab().save(qEnvironmentVariable("RICE_RENDER"))?0:1;
+    star->setVisible(!community);
+    more->setVisible(!community);
+    wall->setVisible(!str(r, "photo").isEmpty() || !str(r, "wall").isEmpty());
+    wall->setText(str(r, "photo").isEmpty() ? tr("Wallpaper") : tr("Simulation"));
+    star->setText(r["fav"].toBool() ? "★" : "☆");
+    const auto name = str(r, "name");
+    title->setText(name);
+    QTimer::singleShot(0, this, [this] { fitLabels(); });
+    title->setToolTip(name);
+    auto missing = strings(r["missing"]);
+    apply->setEnabled(community || (missing.isEmpty() && !catalog["pending"].toBool()));
+    apply->setText(community        ? tr("Review and import…")
+                   : name == active ? tr("Reapply")
+                                    : tr("Apply profile"));
+    bool simple = wall->isChecked() && !wall->isHidden();
+    bool imageOnly = simple && str(r, "photo").isEmpty();
+    if (simple)
+        r["photo"] = "";
+    art->showRow(r, imageOnly);
+    bool simulated = str(r, "photo").isEmpty();
+    auto info =
+        community
+            ? tr("Community  ·  %1 files  ·  %2").arg(r["files"].toArray().size()).arg(str(r, "wm"))
+            : str(r, "detail");
+    info.replace("files only", tr("files only"));
+    detail->setText(info);
+    detail->setToolTip(info);
+    QString label = r["palette"].toArray().isEmpty() ? tr("Simulation with sample colors")
+                                                     : tr("Simulation with profile colors");
+    if (imageOnly)
+        label = tr("Wallpaper");
+    if (!simulated)
+        label = tr("Saved screenshot");
+    const QString dimensions = resolutionHint(r, screen()->size() * screen()->devicePixelRatio());
+    if (!dimensions.isEmpty())
+        label += "  ·  " + dimensions;
+    sub->setText(missing.isEmpty() ? label : tr("Missing: %1").arg(missing.join(", ")));
+    sub->setToolTip(sub->text());
+    tones->setVisible(!r["palette"].toArray().isEmpty());
+    QPixmap pal(166, 28);
+    pal.fill(Qt::transparent);
+    QPainter p(&pal);
+    p.setRenderHint(QPainter::Antialiasing);
+    QStringList colors;
+    for (int i = 0; i < 6; i++) {
+        QColor c = color(r, i);
+        colors << c.name();
+        p.setBrush(c);
+        p.setPen(QColor("#6b7182"));
+        p.drawRoundedRect(1 + 28 * i, 2, 23, 23, 7, 7);
     }
-    return app.exec();
+    p.end();
+    tones->setPixmap(pal);
+    tones->setToolTip(colors.join("  "));
+    fitLabels();
+}
+
+void Gallery::fitLabels() {
+    auto display = active.isEmpty() ? tr("No active profile") : tr("Active  ·  %1").arg(active);
+    status->setVisible(width() >= 820);
+    status->setToolTip(display);
+    if (!busy)
+        status->setText(
+            status->fontMetrics().elidedText(display, Qt::ElideRight, qMax(90, width() - 645)));
+    list->setIconSize(width() < 840 ? QSize(54, 31) : QSize(72, 41));
+    tones->setVisible(width() >= 825 && !row()["palette"].toArray().isEmpty());
+    if (!title->toolTip().isEmpty())
+        title->setText(title->fontMetrics().elidedText(title->toolTip(), Qt::ElideRight,
+                                                       qMax(100, title->width())));
+}
+void Gallery::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    QTimer::singleShot(0, this, [this] { fitLabels(); });
+}
+void Gallery::moveBy(int i) {
+    if (list->count())
+        list->setCurrentRow((list->currentRow() + list->count() + i) % list->count());
+}
+void Gallery::closeEvent(QCloseEvent *e) {
+    if (busy)
+        e->ignore();
+    else
+        e->accept();
+}
+
+void Gallery::action(const QStringList &args) {
+    QStringList plan{"plan", "--json"};
+    if (args.first() == "use")
+        plan << args.at(1);
+    else if (args.first() == "restore")
+        plan << "--restore" << args.at(1);
+    else
+        plan << "--" + args.first();
+    invoke(
+        plan,
+        [this, args](const QByteArray &data) {
+            auto report = QJsonDocument::fromJson(data).object();
+            if (!report["files"].isArray()) {
+                handleError(tr("Invalid plan"));
+                return;
+            }
+            auto command = Dialogs::plan(this, report, args);
+            if (!command.isEmpty())
+                mutate(command);
+        },
+        true);
+}
+
+void Gallery::save() {
+    QStringList args = Dialogs::save(this, catalog);
+    if (args.isEmpty())
+        return;
+    if (args.contains("--capture")) {
+        hide();
+        QTimer::singleShot(450, this, [this, args] {
+            invoke(args, [this, args](const QByteArray &) {
+                switchTab(false);
+                load(args[1]);
+            });
+        });
+    } else
+        mutate(args, args[1]);
+}
+
+void Gallery::importBundle(QString folder) {
+    if (folder.isEmpty())
+        folder =
+            QFileDialog::getExistingDirectory(this, tr("Select a folder containing rice.toml"));
+    if (folder.isEmpty())
+        return;
+    invoke(
+        {"inspect", folder, "--json"},
+        [this, folder](const QByteArray &out) {
+            auto r = QJsonDocument::fromJson(out).object();
+            if (str(r, "id").isEmpty() || !Dialogs::review(this, r))
+                return;
+            auto name = QInputDialog::getText(this, tr("Import"), tr("Profile name"),
+                                              QLineEdit::Normal, str(r, "name"))
+                            .trimmed();
+            if (!name.isEmpty())
+                mutate({"import", folder, "--name", name, "--reviewed", str(r, "id")}, name);
+        },
+        true);
+}
+
+void Gallery::exportBundle() {
+    const auto item = row();
+    if (item.isEmpty())
+        return;
+    const auto name = str(item, "name");
+    QStringList selected;
+    if (item["imported"].toBool()) {
+        QDialog d(this);
+        d.setWindowTitle(tr("Select files to share"));
+        d.resize(560, 420);
+        auto layout = new QVBoxLayout(&d);
+        auto files = new QListWidget;
+        layout->addWidget(files);
+        files->addItems(strings(item["files"]));
+        files->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        auto ok = new QPushButton(tr("Continue"));
+        layout->addWidget(ok);
+        connect(ok, &QPushButton::clicked, &d, &QDialog::accept);
+        if (!d.exec())
+            return;
+        for (auto f : files->selectedItems())
+            selected << "--file" << f->text();
+        if (selected.isEmpty())
+            return;
+    }
+    auto dir = QFileDialog::getExistingDirectory(this, tr("Select destination directory"));
+    if (dir.isEmpty())
+        return;
+    auto folder = QDir(dir).filePath(name);
+    QStringList args{"export", name, folder};
+    args += selected;
+    invoke(
+        args + QStringList{"--dry-run", "--json"},
+        [this, args, folder](const QByteArray &out) {
+            auto review = QJsonDocument::fromJson(out).object();
+            if (!review["files"].isArray() || !Dialogs::review(this, review, true))
+                return;
+            invoke(args, [this, folder](const QByteArray &) {
+                QMessageBox::information(this, tr("Export"), tr("Saved in %1").arg(folder));
+            });
+        },
+        true);
 }

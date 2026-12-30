@@ -1,4 +1,5 @@
-use super::{home, source};
+use super::home;
+pub use crate::process::run as cmd;
 use crate::store::{digest, read};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -55,18 +56,6 @@ pub fn info(dir: &Path) -> Result<Info> {
     Ok(i)
 }
 
-pub fn current() -> Result<String> {
-    read(&source()?.join("current.json"))
-}
-pub fn active() -> Result<Stack> {
-    let name = current()?;
-    ensure!(
-        !name.contains('/') && !name.starts_with('.'),
-        "Invalid current profile"
-    );
-    Ok(info(&source()?.join("profiles").join(name))?.stack)
-}
-
 pub fn wallpaper(root: &Path) -> Result<PathBuf> {
     let mut files = vec![];
     for entry in fs::read_dir(root)? {
@@ -101,20 +90,6 @@ fn qs() -> Result<String> {
     })
 }
 
-pub fn cmd(program: &str, args: &[&str]) -> Result<String> {
-    let output = Command::new("timeout")
-        .args(["-k", "2", "15", program])
-        .args(args)
-        .output()
-        .with_context(|| format!("Starting {program}"))?;
-    ensure!(
-        output.status.success(),
-        "{program} failed ({}): {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
 pub fn unlocked() -> Result<()> {
     let sid = env::var("XDG_SESSION_ID").unwrap_or_else(|_| "self".into());
     ensure!(
@@ -138,7 +113,8 @@ fn running(unit: &str) -> bool {
     cmd("systemctl", &["--user", "is-active", "--quiet", unit]).is_ok()
 }
 fn wait(mut ready: impl FnMut() -> bool, message: &str) -> Result<()> {
-    for _ in 0..32 {
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(8) {
         if ready() {
             return Ok(());
         }
@@ -174,7 +150,7 @@ impl Stack {
         Ok(())
     }
     pub fn missing(&self) -> Result<Vec<String>> {
-        let mut bins = vec!["hyprctl", "Hyprland", "rsync", "timeout", "loginctl"];
+        let mut bins = vec!["hyprctl", "Hyprland", "timeout", "loginctl"];
         let shell = qs()?;
         let daemon = format!("{}-daemon", self.background);
         if self.ii() {
@@ -309,20 +285,6 @@ impl Stack {
         Ok(jobs)
     }
 
-    pub fn validate_assets(&self, root: &Path) -> Result<()> {
-        if self.ii() {
-            ensure!(root.join(SHELL).is_file(), "Missing Quickshell entry");
-        } else {
-            let live = root.join(LIVE);
-            ensure!(live.is_dir(), "Missing modular components");
-            if self.background != "none" {
-                wallpaper(&live)?;
-            }
-            self.jobs(&live)?;
-        }
-        Ok(())
-    }
-
     pub fn start(&self) -> Result<()> {
         if self.ii() {
             return Ok(());
@@ -338,6 +300,8 @@ impl Stack {
             let program = executable(&args[0]).context("Unavailable service")?;
             let mut c = Command::new("timeout");
             c.args([
+                "-k",
+                "2",
                 "20",
                 "systemd-run",
                 "--user",
@@ -459,7 +423,7 @@ pub fn reload(stack: &Stack) -> Result<()> {
         )?;
         ensure!(
             Command::new("timeout")
-                .arg("15")
+                .args(["-k", "2", "15"])
                 .arg(app)
                 .args(["-n", "-d", "-c", "ii"])
                 .env("PATH", path)

@@ -1,0 +1,20 @@
+version = 1
+name = "Copper Grove"
+wm = "generic"
+requires = []
+palette = ["#24251f", "#efe8cd", "#a7d9a3", "#f9cb82", "#bf805b", "#f6907e"]
+
+[[files]]
+path = "kitty/current-theme.conf"
+sha256 = "46a08356f4aa071b9bfb2057f8cadff1d1a49d31a6b3a7d710d1b89190d3db33"
+executable = false
+
+[[files]]
+path = "rofi/rice.rasi"
+sha256 = "8315a21bb3f73b02980bb4a2c8b36a81ec23b23804a556988c4dfbfc3bc29d48"
+executable = false
+
+[[files]]
+path = "waybar/rice-colors.css"
+sha256 = "e7264ea68d1c63e9934ad7965926b07f000c42555f69ab3a46bdc9ae75484382"
+executable = false

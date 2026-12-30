@@ -1,0 +1,7 @@
+* {
+    background: #24251f;
+    foreground: #efe8cd;
+    selected-normal-background: #a7d9a3;
+    selected-normal-foreground: #24251f;
+    urgent-foreground: #f6907e;
+}

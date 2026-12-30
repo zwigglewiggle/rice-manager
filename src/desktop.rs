@@ -1,7 +1,8 @@
-use anyhow::{Context, Result, ensure};
+use crate::process::run as invoke;
+use anyhow::{Result, ensure};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
-use std::{env, os::unix::fs::PermissionsExt, process::Command};
+use std::{env, os::unix::fs::PermissionsExt};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -54,20 +55,6 @@ trait Adapter {
     fn description(&self) -> &'static str {
         "files only"
     }
-}
-
-fn invoke(program: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new(program)
-        .args(args)
-        .output()
-        .with_context(|| format!("Starting {program}"))?;
-    ensure!(
-        out.status.success(),
-        "{program}: {} {}",
-        String::from_utf8_lossy(&out.stderr),
-        String::from_utf8_lossy(&out.stdout)
-    );
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 struct Files(Option<&'static str>);
@@ -202,6 +189,11 @@ impl Desktop {
         missing
     }
     pub fn reload(self) -> Result<()> {
+        ensure!(
+            self.missing().is_empty(),
+            "Missing {:?} session or IPC client",
+            self
+        );
         self.adapter().reload()
     }
 }

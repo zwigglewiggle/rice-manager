@@ -1,41 +1,67 @@
 mod bundle;
-mod collection;
 mod desktop;
+mod hypr;
+mod maintenance;
+mod process;
+mod profiles;
+mod reload;
+mod schedule;
 mod store;
 mod transaction;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
-use collection::Collection;
 use desktop::Desktop;
-use std::{env, path::PathBuf, process::Command};
-use store::Store;
+use reload::{App, Backend};
+use serde_json::{Value, json};
+use std::{env, fs, os::unix::process::CommandExt, path::PathBuf, process::Command};
+use store::{Profile, Store, read};
 use transaction::Switch;
 
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
+    /// Structured reports for list, catalog, inspect, community, plan, diff, gc and doctor.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     action: Action,
 }
 
 #[derive(Subcommand)]
 enum Action {
-    /// Save selected files relative to XDG_CONFIG_HOME under a fresh name.
+    /// Snapshot files or directories under XDG_CONFIG_HOME.
     Save {
         name: String,
-        #[arg(long, value_enum)]
+        #[arg(long)]
         wm: Option<Desktop>,
         #[arg(long = "require")]
         requires: Vec<String>,
+        #[arg(long = "exclude")]
+        excludes: Vec<String>,
+        #[arg(long = "reload", value_delimiter = ',')]
+        apps: Vec<App>,
         #[arg(long)]
+        wallpaper: Option<PathBuf>,
+        #[arg(long, alias = "wallpaper-backend", default_value = "none")]
+        backend: Backend,
+        #[arg(long, value_delimiter = ',', conflicts_with = "palette_file")]
+        palette: Vec<String>,
+        #[arg(long)]
+        palette_file: Option<PathBuf>,
+        #[arg(long)]
+        vim: Option<PathBuf>,
+        #[arg(long, conflicts_with = "capture")]
         preview: Option<PathBuf>,
+        #[arg(long)]
+        capture: bool,
         #[arg(required = true)]
         files: Vec<String>,
     },
-    /// Import trusted local Hyprland profiles.
-    ImportRice,
-    /// Full Hyprland profile tools (save, create, schedule, launch, capture).
+    /// Migrate trusted full Hyprland profiles to the native store once.
+    #[command(alias = "import-rice")]
+    Migrate,
+    /// Compatibility commands for trusted full Hyprland sessions.
     #[command(trailing_var_arg = true, alias = "legacy")]
     Full {
         #[arg(required = true, allow_hyphen_values = true)]
@@ -50,6 +76,8 @@ enum Action {
         folder: PathBuf,
         #[arg(long)]
         name: Option<String>,
+        #[arg(long)]
+        reviewed: Option<String>,
     },
     /// Write a new portable folder. Full profiles require explicit --file selection.
     Export {
@@ -57,35 +85,122 @@ enum Action {
         folder: PathBuf,
         #[arg(long = "file")]
         files: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
     },
-    /// Print the detected desktop or generic for unknown and ambiguous sessions.
+    /// Browse installed community bundles without applying anything.
+    Community,
     Detect,
     Doctor,
-    Next,
-    Prev,
     List,
     Catalog,
+    Next {
+        #[arg(long)]
+        force: bool,
+    },
+    Prev {
+        #[arg(long)]
+        force: bool,
+    },
     Check {
-        name: String,
+        name: Option<String>,
     },
     Favorite {
         name: String,
     },
-    /// Show affected files without changing the session.
+    /// Show affected files and local changes without changing the session.
+    #[command(group=clap::ArgGroup::new("target").required(true).args(["name","undo","reset","restore"]))]
     Plan {
-        name: String,
+        name: Option<String>,
+        #[arg(long)]
+        undo: bool,
+        #[arg(long)]
+        reset: bool,
+        #[arg(long)]
+        restore: Option<String>,
     },
-    /// Replace the selected files and reload the desktop.
+    /// Apply a profile. --force saves a rescue backup before discarding changes.
     Use {
         name: String,
+        #[arg(long)]
+        force: bool,
     },
-    Undo,
-    /// Restore the files from before the first profile was applied.
-    Reset,
-    /// Restore the snapshot from an interrupted transaction.
-    Recover,
+    Undo {
+        #[arg(long)]
+        force: bool,
+    },
+    Reset {
+        #[arg(long)]
+        force: bool,
+    },
+    /// Restore an interrupted transaction. Use --files-only from a TTY.
+    Recover {
+        #[arg(long)]
+        files_only: bool,
+    },
+    Diff {
+        name: Option<String>,
+        #[arg(long)]
+        text: bool,
+    },
+    Update {
+        name: Option<String>,
+    },
+    Delete {
+        name: String,
+        #[arg(long)]
+        force: bool,
+    },
+    Rename {
+        old: String,
+        new: String,
+    },
+    Backup {
+        name: Option<String>,
+    },
+    Backups,
+    Restore {
+        name: String,
+        #[arg(long)]
+        force: bool,
+    },
+    ForgetBackup {
+        name: String,
+    },
+    /// Show unreferenced objects. Only --prune removes data.
+    Gc {
+        #[arg(long, conflicts_with = "prune")]
+        dry_run: bool,
+        #[arg(long)]
+        prune: bool,
+    },
+    Capture {
+        name: Option<String>,
+    },
+    ClearPreview {
+        name: Option<String>,
+    },
+    /// Change the stored preview without switching.
+    SetPreview {
+        name: String,
+        path: PathBuf,
+    },
+    /// View or configure a user timer for two profiles.
+    Schedule {
+        #[arg(long, requires = "night")]
+        day: Option<String>,
+        #[arg(long, requires = "day")]
+        night: Option<String>,
+        #[arg(long, default_value = "07:00")]
+        day_at: String,
+        #[arg(long, default_value = "20:00")]
+        night_at: String,
+    },
+    ScheduleOff,
+    #[command(hide = true)]
+    Tick,
     /// Open the optional Qt gallery.
-    #[command(alias = "preview")]
+    #[command(alias = "preview", alias = "quick")]
     Menu {
         name: Option<String>,
     },
@@ -93,168 +208,288 @@ enum Action {
 
 fn main() -> Result<()> {
     let mut args: Vec<_> = env::args().collect();
-    let compat = std::path::Path::new(&args[0])
-        .file_name()
-        .is_some_and(|x| x == "rice");
     if args.len() == 1 {
         args.push("menu".into());
     }
-    if args[1] == "tick" {
-        return collection::tools::tick();
-    }
-    if args[1] == "quick" {
-        args[1] = "menu".into();
-    }
-    if matches!(
-        args[1].as_str(),
-        "start" | "launch" | "create" | "schedule" | "schedule-off" | "capture" | "clear-preview"
-    ) || compat && (args[1] == "save" || args[1] == "check" && args.len() == 2)
+    if matches!(args[1].as_str(), "start" | "launch" | "create")
+        || (std::path::Path::new(&args[0])
+            .file_name()
+            .is_some_and(|x| x == "rice")
+            && args[1] == "save"
+            && (args.len() == 3 || args.get(3).is_some_and(|s| s == "--vim")))
     {
         args.insert(1, "full".into());
     }
-    let cli = Cli::parse_from(args);
-    if let Action::Menu { name } = cli.action {
+    if args[1] == "full"
+        && args.get(2).is_some_and(|s| {
+            matches!(
+                s.as_str(),
+                "tick"
+                    | "list"
+                    | "undo"
+                    | "check"
+                    | "recover"
+                    | "favorite"
+                    | "doctor"
+                    | "schedule"
+                    | "schedule-off"
+                    | "clear-preview"
+                    | "capture"
+            )
+        })
+    {
+        args.remove(1);
+    }
+    let Cli {
+        action,
+        json: structured,
+    } = Cli::parse_from(args);
+    use Action::*;
+    if let Menu { name } = action {
         let gui = env::current_exe()?.with_file_name("rice-gallery");
-        ensure!(
-            Command::new(gui).args(name).status()?.success(),
-            "Gallery failed"
+        return Err(Command::new(gui).args(name).exec().into());
+    }
+    if matches!(action, Detect) {
+        println!(
+            "{}",
+            Desktop::detect().to_possible_value().unwrap().get_name()
         );
         return Ok(());
     }
-    let store = Store::open()?;
-    if matches!(cli.action, Action::ImportRice) {
-        let _lock = collection::lock()?;
-        return Collection::import(&store);
+    let readonly = matches!(
+        action,
+        Inspect { .. }
+            | Community
+            | Doctor
+            | List
+            | Catalog
+            | Check { .. }
+            | Plan { .. }
+            | Diff { .. }
+            | Backups
+            | Gc { prune: false, .. }
+            | Export { .. }
+            | Schedule { day: None, .. }
+    );
+    let store = Store::open(readonly)?;
+    if !readonly && !matches!(action, Recover { .. }) {
+        store.idle()?;
     }
-    let collection = Collection::open(&store)?;
-    let _lock = collection
-        .as_ref()
-        .map(|_| collection::lock())
-        .transpose()?;
-    let catalog = || {
-        let native = store.catalog()?;
-        match &collection {
-            Some(c) => c.catalog(&store, native),
-            None => Ok(native),
+    let current = || store.state()?.active.name.context("No active profile");
+    let list = |values: Vec<String>| {
+        if structured {
+            println!("{}", json!(values));
+        } else {
+            for item in values {
+                println!("{item}");
+            }
         }
     };
-    let mut action = cli.action;
-    if matches!(action, Action::Next | Action::Prev) {
-        let data = catalog()?;
-        let items = data["items"].as_array().context("Invalid catalog")?;
-        let imported = collection.is_some() && store.state()?.active.name.is_none();
-        let names: Vec<&str> = items
-            .iter()
-            .filter(|r| (r["imported"] == true) == imported)
-            .filter_map(|r| r["name"].as_str())
-            .collect();
-        ensure!(!names.is_empty(), "No profiles");
-        let forward = matches!(action, Action::Next);
-        let index = match names.iter().position(|n| data["current"] == *n) {
-            Some(i) if forward => (i + 1) % names.len(),
-            Some(i) => (i + names.len() - 1) % names.len(),
-            None if forward => 0,
-            None => names.len() - 1,
-        };
-        action = Action::Use {
-            name: names[index].to_string(),
-        };
-    }
-    if let Some(c) = &collection {
-        match &action {
-            Action::Save { name, .. } => ensure!(!c.contains(name), "Name already imported"),
-            Action::Check { name } if c.contains(name) => return c.check(&store, name),
-            Action::Favorite { name } if c.contains(name) => {
-                return c.tool(&store, &["favorite", name]);
-            }
-            Action::Plan { name } | Action::Use { name } if c.contains(name) => {
-                store.idle()?;
-                if matches!(action, Action::Plan { .. }) {
-                    c.check(&store, name)?;
-                    println!(
-                        "Hyprland · {name}\nFull profile including shell, wallpaper, applications and lock screen. Previous session saved for undo."
-                    );
-                    return Ok(());
-                }
-                return c.activate(&store, name);
-            }
-            Action::Undo if store.state()?.undo.is_none() => {
-                store.idle()?;
-                return c.tool(&store, &["undo"]);
-            }
-            Action::Recover if !store.root.join("pending.json").try_exists()? => {
-                store.idle()?;
-                return c.tool(&store, &["recover"]);
-            }
-            Action::Full { args } => {
-                store.idle()?;
-                let argv: Vec<_> = args.iter().map(String::as_str).collect();
-                return c.tool(&store, &argv);
-            }
-            _ => {}
-        }
-    }
     match action {
-        Action::Detect => println!(
-            "{}",
-            Desktop::detect().to_possible_value().unwrap().get_name()
-        ),
-        Action::Inspect { folder } => bundle::inspect(&store, &folder)?,
-        Action::Import { folder, name } => {
-            bundle::import(&store, collection.as_ref(), &folder, name)?
-        }
-        Action::Export {
+        Migrate => store.migrate()?,
+        Full { args } => match args[0].as_str() {
+            "create" | "save" => store.create(
+                hypr::create::Options::try_parse_from(&args)?,
+                args[0] == "save",
+            )?,
+            "start" => store.stack()?.start()?,
+            "launch" => return Err(store.stack()?.launcher()?.exec().into()),
+            _ => bail!("Unknown full command"),
+        },
+        Inspect { folder } => bundle::inspect(&store, &folder, structured)?,
+        Import {
+            folder,
+            name,
+            reviewed,
+        } => bundle::import(&store, &folder, name, reviewed)?,
+        Export {
             name,
             folder,
             files,
-        } => bundle::export(&store, collection.as_ref(), &name, &folder, files)?,
-        Action::Doctor => {
-            println!("Store: {}", store.root.display());
-            println!("Detected: {:?}", Desktop::detect());
+            dry_run,
+        } => bundle::export(&store, &name, &folder, files, dry_run, structured)?,
+        Community => {
+            let items = bundle::community(&store)?;
+            if structured {
+                println!("{items}");
+            } else {
+                for row in items.as_array().unwrap() {
+                    println!(
+                        "{}  {}",
+                        row["name"].as_str().unwrap(),
+                        row["folder"].as_str().unwrap()
+                    );
+                }
+            }
+        }
+        Doctor => {
+            let mut rows = vec![];
             for wm in Desktop::value_variants() {
-                println!("{wm:?} missing: {:?}", wm.missing());
+                rows.push(json!({"wm":wm,"mode":wm.description(),"missing":wm.missing()}));
             }
-            if let Some(c) = collection {
-                c.tool(&store, &["doctor"])?;
+            let mut profiles = vec![];
+            for name in store.names()? {
+                match store.load(&name, true) {
+                    Ok(p) => profiles.push(json!({"name":name,"missing":p.missing()})),
+                    Err(e) => profiles.push(json!({"name":name,"error":format!("{e:#}")})),
+                }
+            }
+            if structured {
+                println!(
+                    "{}",
+                    json!({"root":store.root,"detected":Desktop::detect(),"desktops":rows,"profiles":profiles,
+                "pending":store.root.join("pending.json").exists()||store.legacy_pending()?})
+                );
+            } else {
+                println!(
+                    "Store: {}\nDetected: {:?}",
+                    store.root.display(),
+                    Desktop::detect()
+                );
+                for row in rows {
+                    println!(
+                        "{} ({}): missing {}",
+                        row["wm"], row["mode"], row["missing"]
+                    );
+                }
+                for row in profiles {
+                    println!("{row}");
+                }
+                if store.migration_available()? {
+                    println!("Legacy collection found. Run rice-manager migrate.");
+                }
             }
         }
-        Action::Full { .. } => anyhow::bail!("Run import-rice first"),
-        Action::List => {
-            for row in catalog()?["items"].as_array().context("Invalid catalog")? {
-                println!("{}", row["name"].as_str().context("Missing name")?);
+        List => list(store.names()?),
+        Backups => list(store.backup_names()?),
+        Catalog => {
+            let mut data = store.catalog()?;
+            data["detected"] = json!(Desktop::detect());
+            data["desktops"] = json!(Desktop::value_variants());
+            data["apps"] = json!(App::value_variants());
+            data["backends"] = json!(Backend::value_variants());
+            println!("{data}");
+        }
+        Check { name } => {
+            for n in match name {
+                Some(n) => vec![n],
+                None => store.names()?,
+            } {
+                store.load(&n, true)?;
+                println!("{n} OK");
             }
         }
-        Action::Next | Action::Prev | Action::ImportRice => unreachable!(),
-        Action::Save {
+        Save {
             name,
             wm,
             files,
             preview,
             requires,
-        } => store.save(
+            excludes,
+            apps,
+            wallpaper,
+            backend,
+            palette,
+            palette_file,
+            capture,
+            vim,
+        } => {
+            let mut p = Profile::new(wm.unwrap_or_else(Desktop::detect), files);
+            p.excludes = excludes;
+            p.requires = requires;
+            let load = |path: Option<PathBuf>| path.map(|f| store.put(&fs::read(f)?)).transpose();
+            p.preview = if capture {
+                Some(store.put(&store.capture_screen()?)?)
+            } else {
+                load(preview)?
+            };
+            ensure!(
+                backend == Backend::None || wallpaper.is_some(),
+                "Specify --wallpaper"
+            );
+            p.effects.wallpaper = load(wallpaper)?;
+            p.effects.vim = load(vim)?;
+            p.effects.apps = apps;
+            p.effects.backend = backend;
+            p.effects.palette = match palette_file {
+                Some(path) => store.palette_file(&path)?,
+                None => palette,
+            };
+            reload::validate_palette(&p.effects.palette)?;
+            store.save(&name, p)?;
+        }
+        Favorite { name } => store.favorite(name)?,
+        Plan {
             name,
-            wm.unwrap_or_else(Desktop::detect),
-            files,
-            preview,
-            requires,
-        )?,
-        Action::Check { name } => {
-            store.load(&name, true)?;
-            println!("{name} OK");
+            undo,
+            reset,
+            restore,
+        } => {
+            let switch = if undo {
+                Switch::Undo
+            } else if reset {
+                Switch::Reset
+            } else if let Some(id) = restore {
+                Switch::Restore(id)
+            } else {
+                Switch::Profile(name.unwrap())
+            };
+            store.apply(switch, true, false, structured)?;
         }
-        Action::Catalog => {
-            let mut data = catalog()?;
-            data["detected"] = serde_json::json!(Desktop::detect());
-            data["desktops"] = serde_json::json!(Desktop::value_variants());
-            println!("{data}");
+        Next { force } | Prev { force } => {
+            let names = store.names()?;
+            ensure!(!names.is_empty(), "No profiles");
+            let active = store.state()?.active.name;
+            let forward = matches!(action, Next { .. });
+            let n = names.len();
+            let index = match names.iter().position(|name| Some(name) == active.as_ref()) {
+                Some(i) if forward => (i + 1) % n,
+                Some(i) => (i + n - 1) % n,
+                None if forward => 0,
+                None => n - 1,
+            };
+            store.apply(Switch::Profile(names[index].clone()), false, force, false)?;
         }
-        Action::Favorite { name } => store.favorite(name)?,
-        Action::Plan { name } => store.apply(Switch::Profile(name), true)?,
-        Action::Use { name } => store.apply(Switch::Profile(name), false)?,
-        Action::Undo => store.apply(Switch::Undo, false)?,
-        Action::Reset => store.apply(Switch::Reset, false)?,
-        Action::Recover => store.recover()?,
-        Action::Menu { .. } => unreachable!(),
+        Use { name, force } => store.apply(Switch::Profile(name), false, force, false)?,
+        Undo { force } => store.apply(Switch::Undo, false, force, false)?,
+        Reset { force } => store.apply(Switch::Reset, false, force, false)?,
+        Restore { name, force } => store.apply(Switch::Restore(name), false, force, false)?,
+        Recover { files_only } => store.recover(files_only)?,
+        Diff { name, text } => store.diff(name, text, structured)?,
+        Update { name } => store.update(&name.map_or_else(current, Ok)?)?,
+        Delete { name, force } => store.rename_or_delete(&name, None, force)?,
+        Rename { old, new } => store.rename_or_delete(&old, Some(&new), false)?,
+        Backup { name } => store.backup(name)?,
+        ForgetBackup { name } => store.forget_backup(&name)?,
+        Gc { prune, .. } => store.gc(prune, structured)?,
+        Capture { name } => store.set_capture(name, false)?,
+        ClearPreview { name } => store.set_capture(name, true)?,
+        SetPreview { name, path } => store.preview(&name, Some(&path))?,
+        Schedule {
+            day,
+            night,
+            day_at,
+            night_at,
+        } => {
+            if let (Some(day), Some(night)) = (day, night) {
+                store.schedule(Some(schedule::Plan {
+                    day,
+                    night,
+                    morning: day_at,
+                    evening: night_at,
+                }))?;
+            } else {
+                let path = store.root.join("schedule.json");
+                if path.exists() {
+                    println!("{}", read::<Value>(&path)?);
+                } else {
+                    println!("Disabled");
+                }
+            }
+        }
+        ScheduleOff => store.schedule(None)?,
+        Tick => store.tick()?,
+        Menu { .. } | Detect => unreachable!(),
     }
     Ok(())
 }

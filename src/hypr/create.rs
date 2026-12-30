@@ -1,10 +1,9 @@
 use super::{
-    Collection, Store, copy, home,
+    Store, copy, home,
+    legacy::{self as switch, LUA},
     session::{self, Info, LIVE, Stack},
-    source,
-    switch::{self, LUA},
-    write,
 };
+use crate::store::{Profile, atomic, write};
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use std::{
@@ -212,7 +211,10 @@ fn modular(dir: &Path, base: &Path, o: &Options) -> Result<()> {
             "Expected Lua"
         );
         let mut s = fs::read_to_string(entry)?;
-        ensure!(!s.contains("rice start"), "Autostart already present");
+        ensure!(
+            !s.contains("rice start") && !s.contains("rice-manager start"),
+            "Autostart already present"
+        );
         if !s.contains("hypridle") {
             s.push_str("\nhl.on(\"hyprland.start\",function() hl.exec_cmd(\"hypridle\") end)\n");
         }
@@ -221,7 +223,11 @@ fn modular(dir: &Path, base: &Path, o: &Options) -> Result<()> {
         let original = fs::read_to_string(&lua)?;
         let mut lines = vec![];
         for line in original.split("-- RICE COMPONENTS").next().unwrap().lines() {
-            if line.contains("bin/rice launch") || line.contains("bin/rice menu") {
+            if line.contains("bin/rice launch")
+                || line.contains("bin/rice menu")
+                || line.contains("rice-manager launch")
+                || line.contains("rice-manager menu")
+            {
                 continue;
             }
             let mut line = line.to_owned();
@@ -257,19 +263,21 @@ fn modular(dir: &Path, base: &Path, o: &Options) -> Result<()> {
         code.push('\n');
         code.push_str(&style(path)?);
     }
-    let bindings = r#"hl.bind("Super + Tab",hl.dsp.exec_cmd("~/.local/bin/rice launch"),{})
-hl.bind("Super+Shift + F12",hl.dsp.exec_cmd("~/.local/bin/rice menu"),{})"#;
+    let bindings = r#"hl.bind("Super + Tab",hl.dsp.exec_cmd("rice-manager launch"),{})
+hl.bind("Super+Shift + F12",hl.dsp.exec_cmd("rice-manager menu"),{})"#;
     let anchor = "hl.define_submap(\"global\",function()";
     if code.contains(anchor) {
         code = code.replacen(anchor, &format!("{anchor}\n{bindings}"), 1);
     }
-    code.push_str("\n-- RICE COMPONENTS\nhl.on(\"hyprland.start\",function() hl.exec_cmd(\"~/.local/bin/rice start\") end)\n");
+    code.push_str("\n-- RICE COMPONENTS\nhl.on(\"hyprland.start\",function() hl.exec_cmd(\"rice-manager start\") end)\n");
     if !code.contains(anchor) {
         code.push_str(bindings);
         code.push('\n');
     }
     fs::write(lua, code)?;
-    switch::inherit_vim(dir, base, o.vim.as_deref())?;
+    if let Some(path) = &o.vim {
+        fs::copy(path, dir.join("vim.vim"))?;
+    }
     write(
         &dir.join("info.json"),
         &Info {
@@ -278,43 +286,87 @@ hl.bind("Super+Shift + F12",hl.dsp.exec_cmd("~/.local/bin/rice menu"),{})"#;
             wallpaper: String::new(),
         },
     )?;
-    switch::seal(dir)?;
-    switch::validate(dir)?;
+
     Ok(())
 }
 
-impl Collection {
-    pub fn create(&self, store: &Store, o: Options, save: bool) -> Result<()> {
-        let name = &o.name;
-        let base = source()?;
-        let dst = base.join("profiles").join(name);
-        ensure!(
-            !store.manifest(name)?.try_exists()?
-                && !dst.try_exists()?
-                && !self
-                    .profiles
-                    .keys()
-                    .any(|n| n.to_lowercase() == name.to_lowercase()),
-            "Name in use"
-        );
-        let tmp = tempfile::tempdir_in(&base)?;
-        let dir = tmp.path().join("new");
-        let current = session::current()?;
+impl Store {
+    fn unpack_base(&self, p: &Profile, dir: &Path) -> Result<()> {
+        let stack = p
+            .effects
+            .stack
+            .as_ref()
+            .context("Expected full Hyprland profile")?;
+        for (k, b) in &p.files {
+            if b.link {
+                continue;
+            }
+            let path = if let Some(rel) = k.strip_prefix("@home/") {
+                dir.join("home").join(rel)
+            } else {
+                dir.join("home/.config").join(k)
+            };
+            atomic(&path, &self.bytes(&b.hash)?, b.mode)?;
+        }
+        write(
+            &dir.join("info.json"),
+            &Info {
+                name: "Base".into(),
+                stack: stack.clone(),
+                wallpaper: String::new(),
+            },
+        )?;
+        if stack.ii()
+            && let Some(h) = &p.effects.wallpaper
+        {
+            let bytes = self.bytes(h)?;
+            let ext = if bytes.starts_with(b"\x89PNG") {
+                "png"
+            } else if bytes.starts_with(b"RIFF") {
+                "webp"
+            } else {
+                "jpg"
+            };
+            atomic(&dir.join(format!("wallpaper.{ext}")), &bytes, 0o600)?;
+        }
+        Ok(())
+    }
+
+    pub fn create(&self, o: Options, save: bool) -> Result<()> {
+        self.idle()?;
+        let dst = self.manifest(&o.name)?;
+        ensure!(!dst.try_exists()?, "Name in use");
+        let state = self.state()?;
+        let current = state.active.name.as_ref();
+        let base = o
+            .base
+            .as_ref()
+            .or(current)
+            .context("Choose a full Hyprland base with --base")?;
+        let mut profile = self.load(base, true)?;
+        ensure!(profile.effects.stack.is_some(), "Expected full profile");
         if save {
-            let src = self.intact(store, &current)?;
-            switch::snapshot(&dir, name, &session::active()?, &src, o.vim.as_deref())?;
+            ensure!(Some(base) == current, "Save the current full session");
+            profile.files = self.collect_files(&profile)?;
+            self.refresh_hypr(&mut profile)?;
+            if let Some(v) = o.vim {
+                profile.effects.vim = Some(self.put(&fs::read(v)?)?);
+            }
         } else {
-            let src = self.intact(store, o.base.as_ref().unwrap_or(&current))?;
-            modular(&dir, &src, &o)?;
+            let tmp = tempfile::tempdir()?;
+            let dir = tmp.path().join("new");
+            let root = tmp.path().join("base");
+            self.unpack_base(&profile, &root)?;
+            modular(&dir, &root, &o)?;
+            let mut result = self.convert(&dir, &o.name)?;
+            if result.effects.vim.is_none() {
+                result.effects.vim = profile.effects.vim;
+            }
+            profile = result;
         }
-        fs::rename(&dir, &dst)?;
-        if let Err(e) = Self::import(store) {
-            fs::rename(&dst, &dir)?;
-            return Err(e);
-        }
-        if save {
-            write(&base.join("current.json"), name)?;
-        }
+        profile.preview = None;
+        write(&dst, &profile)?;
+        println!("Saved {}. Use it to activate.", o.name);
         Ok(())
     }
 }

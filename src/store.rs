@@ -1,4 +1,4 @@
-use crate::{desktop::Desktop, transaction::State};
+use crate::{desktop::Desktop, reload::Effects, transaction::State};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -17,9 +17,11 @@ use tempfile::NamedTempFile;
 pub struct Blob {
     pub hash: String,
     pub mode: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Profile {
     pub version: u8,
     pub wm: Desktop,
@@ -27,15 +29,23 @@ pub struct Profile {
     pub preview: Option<String>,
     #[serde(default)]
     pub requires: Vec<String>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub excludes: Vec<String>,
+    #[serde(default)]
+    pub effects: Effects,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 pub struct Store {
     pub root: PathBuf,
-    config: PathBuf,
-    _lock: File,
+    pub config: PathBuf,
+    _lock: Option<File>,
 }
 
-fn xdg(var: &str, fallback: &str) -> Result<PathBuf> {
+pub fn xdg(var: &str, fallback: &str) -> Result<PathBuf> {
     let home = env::var_os("HOME").context("HOME missing")?;
     let path = env::var_os(var)
         .map(PathBuf::from)
@@ -76,25 +86,63 @@ pub fn digest(bytes: &[u8]) -> String {
 }
 
 impl Store {
-    pub fn open() -> Result<Self> {
+    pub fn open(readonly: bool) -> Result<Self> {
         let root = xdg("XDG_DATA_HOME", ".local/share")?.join("rice-manager");
         let config = xdg("XDG_CONFIG_HOME", ".config")?;
-        for dir in ["profiles", "objects"] {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(root.join(dir))?;
+        ensure!(
+            !root.is_symlink() && root != config,
+            "Invalid store directory"
+        );
+        for dir in ["profiles", "objects", "backups"] {
+            let path = root.join(dir);
+            ensure!(!path.is_symlink(), "Linked store directory");
+            if !readonly {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(path)?;
+            }
         }
-        let lock = File::options()
-            .create(true)
-            .append(true)
-            .open(root.join("lock"))?;
-        lock.try_lock().context("Another rice-manager is running")?;
-        Ok(Self {
+        let path = root.join("lock");
+        ensure!(!path.is_symlink(), "Invalid lock");
+        let lock = if readonly && !path.try_exists()? {
+            None
+        } else {
+            let lock = File::options()
+                .read(true)
+                .write(!readonly)
+                .create(!readonly)
+                .open(path)?;
+            let start = std::time::Instant::now();
+            loop {
+                let acquired = if readonly {
+                    lock.try_lock_shared()
+                } else {
+                    lock.try_lock()
+                };
+                match acquired {
+                    Ok(()) => break,
+                    Err(std::fs::TryLockError::WouldBlock) if start.elapsed().as_secs() < 3 => {
+                        std::thread::sleep(std::time::Duration::from_millis(40))
+                    }
+                    Err(err) => return Err(err).context("Another rice-manager is running"),
+                }
+            }
+            Some(lock)
+        };
+        let store = Self {
             root,
             config,
             _lock: lock,
-        })
+        };
+        if store.root.join("maintenance.json").try_exists()? {
+            ensure!(
+                !readonly,
+                "Interrupted metadata operation. Run rice-manager recover"
+            );
+            store.resume_batch()?;
+        }
+        Ok(store)
     }
 
     pub fn manifest(&self, name: &str) -> Result<PathBuf> {
@@ -112,20 +160,44 @@ impl Store {
     }
 
     pub fn target(&self, key: &str) -> Result<PathBuf> {
-        let mut path = self.config.clone();
+        ensure!(!key.starts_with("@home/"), "Reserved path: {key}");
+        self.location(key, false, false)
+    }
+
+    // Only the trusted Hyprland adapter can select non-XDG configuration files.
+    pub fn location(&self, key: &str, directory: bool, allow_link: bool) -> Result<PathBuf> {
+        let (mut path, rel) = if let Some(rel) = key.strip_prefix("@home/") {
+            ensure!(crate::hypr::allowed(rel), "Invalid component path: {key}");
+            (crate::hypr::home()?, rel)
+        } else {
+            (self.config.clone(), key)
+        };
         ensure!(!path.is_symlink(), "Symlinked configuration root");
-        for part in key.split('/') {
+        let mut parts = rel.split('/').peekable();
+        while let Some(part) = parts.next() {
             ensure!(
                 !matches!(part, "" | "." | "..") && !part.contains(char::is_control),
                 "Invalid path: {key}"
             );
             path.push(part);
-            ensure!(!path.is_symlink(), "Symlinks not supported: {key}");
+            let last = parts.peek().is_none();
+            ensure!(!path.starts_with(&self.root), "Target inside store: {key}");
+            if path.is_symlink() {
+                ensure!(
+                    last && allow_link && !directory && crate::hypr::icon(key),
+                    "Symlinks not supported: {key}"
+                );
+            } else if path.try_exists()? {
+                ensure!(
+                    if !last || directory {
+                        path.is_dir()
+                    } else {
+                        path.is_file()
+                    },
+                    "Invalid target: {key}"
+                );
+            }
         }
-        ensure!(
-            !path.starts_with(&self.root) && (!path.try_exists()? || path.is_file()),
-            "Invalid target: {key}"
-        );
         Ok(path)
     }
 
@@ -145,85 +217,113 @@ impl Store {
             hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()),
             "Invalid digest"
         );
-        let data = fs::read(self.root.join("objects").join(hash))?;
+        let path = self.root.join("objects").join(hash);
+        ensure!(path.symlink_metadata()?.is_file(), "Invalid object: {hash}");
+        let data = fs::read(path)?;
         ensure!(digest(&data) == hash, "Damaged object: {hash}");
         Ok(data)
     }
 
-    pub fn capture(&self, key: &str) -> Result<Option<Blob>> {
-        let path = self.target(key)?;
-        if !path.try_exists()? {
+    pub fn examine(&self, key: &str, persist: bool, links: bool) -> Result<Option<Blob>> {
+        let path = self.location(key, false, links)?;
+        let link = path.is_symlink();
+        if !link && !path.try_exists()? {
             return Ok(None);
         }
-        let mode = path.metadata()?.permissions().mode() & 0o777;
-        Ok(Some(Blob {
-            hash: self.put(&fs::read(path)?)?,
-            mode,
-        }))
+        let mode = path.symlink_metadata()?.permissions().mode() & 0o777;
+        let data = if link {
+            let dst = fs::read_link(path)?;
+            crate::hypr::validate_link(key, &dst)?;
+            dst.as_os_str().as_encoded_bytes().to_vec()
+        } else {
+            fs::read(path)?
+        };
+        let hash = if persist {
+            self.put(&data)?
+        } else {
+            digest(&data)
+        };
+        Ok(Some(Blob { hash, mode, link }))
     }
 
-    pub fn restore(&self, key: &str, blob: Option<&Blob>) -> Result<()> {
-        let path = self.target(key)?;
+    pub fn restore(&self, key: &str, blob: Option<&Blob>, links: bool) -> Result<()> {
+        let path = self.location(key, false, links)?;
         if let Some(b) = blob {
-            atomic(&path, &self.bytes(&b.hash)?, b.mode)?;
-        } else if path.try_exists()? {
+            let bytes = self.bytes(&b.hash)?;
+            if b.link {
+                let dest = Path::new(std::str::from_utf8(&bytes)?);
+                crate::hypr::validate_link(key, dest)?;
+                let parent = path.parent().unwrap();
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
+                let tmp = tempfile::tempdir_in(parent)?;
+                let file = tmp.path().join("link");
+                std::os::unix::fs::symlink(dest, &file)?;
+                fs::rename(file, &path)?;
+                File::open(parent)?.sync_all()?;
+            } else {
+                atomic(&path, &bytes, b.mode)?;
+            }
+        } else if path.is_symlink() || path.try_exists()? {
             fs::remove_file(&path)?;
             File::open(path.parent().unwrap())?.sync_all()?;
         }
         Ok(())
     }
 
-    pub fn save(
-        &self,
-        name: String,
-        wm: Desktop,
-        keys: Vec<String>,
-        preview: Option<PathBuf>,
-        requires: Vec<String>,
-    ) -> Result<()> {
-        crate::bundle::validate_requirements(&requires)?;
-        let path = self.manifest(&name)?;
-        ensure!(!path.try_exists()?, "Profile already exists");
-        let mut files = BTreeMap::new();
-        for key in keys {
-            let item = self
-                .capture(&key)?
-                .with_context(|| format!("Missing file: {key}"))?;
-            files.insert(key, item);
-        }
-        let preview = preview.map(|p| self.put(&fs::read(p)?)).transpose()?;
-        write(
-            &path,
-            &Profile {
-                version: 1,
-                wm,
-                files,
-                preview,
-                requires,
-            },
-        )
-    }
-
     pub fn load(&self, name: &str, verify: bool) -> Result<Profile> {
-        let p: Profile = read(&self.manifest(name)?)?;
+        let mut p: Profile = read(&self.manifest(name)?)?;
         ensure!(
-            p.version == 1 && !p.files.is_empty(),
+            matches!(p.version, 1 | 2) && !p.files.is_empty(),
             "Unsupported or empty profile"
         );
+        if p.sources.is_empty() {
+            p.sources = p.files.keys().cloned().collect();
+        }
+        crate::bundle::validate_requirements(&p.requires)?;
+        let full = p.effects.stack.is_some();
+        if let Some(stack) = &p.effects.stack {
+            ensure!(p.wm == Desktop::Hyprland, "Invalid stack");
+            stack.validate()?;
+        }
         for (key, b) in &p.files {
-            self.target(key)?;
+            if full {
+                self.location(key, false, true)?;
+            } else {
+                self.target(key)?;
+            }
+            ensure!(
+                b.mode <= 0o777 && (!b.link || full && crate::hypr::icon(key)),
+                "Invalid mode or link: {key}"
+            );
             if verify {
-                self.bytes(&b.hash)?;
+                self.verify_blob(key, b)?;
             }
         }
-        if let Some(hash) = &p.preview {
-            self.bytes(hash)?;
+        if verify {
+            for hash in p.assets() {
+                self.bytes(hash)?;
+            }
         }
         Ok(p)
     }
 
+    pub fn verify_blob(&self, key: &str, b: &Blob) -> Result<()> {
+        ensure!(b.mode <= 0o777, "Invalid mode: {key}");
+        let data = self.bytes(&b.hash)?;
+        if b.link {
+            crate::hypr::validate_link(key, Path::new(std::str::from_utf8(&data)?))?;
+        }
+        Ok(())
+    }
+
     pub fn names(&self) -> Result<Vec<String>> {
         let mut names = vec![];
+        if !self.root.join("profiles").try_exists()? {
+            return Ok(names);
+        }
         for f in fs::read_dir(self.root.join("profiles"))? {
             let file = f?.file_name();
             if let Some(n) = file.to_str().and_then(|s| s.strip_suffix(".json")) {
@@ -234,7 +334,7 @@ impl Store {
         Ok(names)
     }
 
-    fn favorites(&self) -> Result<BTreeSet<String>> {
+    pub fn favorites(&self) -> Result<BTreeSet<String>> {
         let path = self.root.join("favorites.json");
         if path.try_exists()? {
             read(&path)
@@ -258,22 +358,27 @@ impl Store {
         let mut items = vec![];
         for name in self.names()? {
             match self.load(&name, false) {
-                Ok(p) => items.push(
-                    json!({"name":name,"fav":fav.contains(&name),"detail":format!("{:?}",p.wm),
-                    "photo":p.preview.as_ref().map(|h|self.root.join("objects").join(h)),
-                    "palette":["#232738","#efeade","#9ae4c6","#f9bb80","#96c8ff","#e88080"],
-                    "missing":p.missing(),"pos":"oben","gap":10,"radius":8,"border":2}),
-                ),
+                Ok(p) => items.push(self.describe(&name, &p, fav.contains(&name))?),
                 Err(e) => items.push(json!({"name":name,"missing":[e.to_string()],"palette":[]})),
             }
         }
-        Ok(json!({"current":state.active.name,"undo":state.undo.is_some(),"items":items}))
+        Ok(
+            json!({"current":state.active.name,"undo":state.undo.is_some(),"items":items,
+                "pending":self.root.join("pending.json").exists(), "backups": self.backup_names()?,
+                "migration_available":self.migration_available()?,"config":self.config}),
+        )
     }
 }
 
 impl Profile {
+    pub fn assets(&self) -> impl Iterator<Item = &String> {
+        self.preview.iter().chain(self.effects.assets())
+    }
     pub fn missing(&self) -> Vec<String> {
         let mut missing = self.wm.missing();
+        if let Some(stack) = &self.effects.stack {
+            missing.extend(stack.missing().unwrap_or_else(|e| vec![e.to_string()]));
+        }
         for program in &self.requires {
             if !crate::desktop::installed(program) && !missing.contains(program) {
                 missing.push(program.clone());

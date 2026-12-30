@@ -1,0 +1,20 @@
+version = 1
+name = "Plum Dusk"
+wm = "generic"
+requires = []
+palette = ["#231c34", "#ede7fb", "#c4a5fc", "#ffb699", "#a174bd", "#ff8fbb"]
+
+[[files]]
+path = "kitty/current-theme.conf"
+sha256 = "717deedf2d0f5cea6cdeaabf4eb2adfdf79f8c6ba01441a48ba207c6da42382a"
+executable = false
+
+[[files]]
+path = "rofi/rice.rasi"
+sha256 = "e9460bd80bc98bb01c07ec51bbfd349689c4e319b0db194c20f2b3a828ab28a3"
+executable = false
+
+[[files]]
+path = "waybar/rice-colors.css"
+sha256 = "e9225d8256e8ec1bc21069915ff4cdde465278f75b4da808e12f398aa7d1fc85"
+executable = false

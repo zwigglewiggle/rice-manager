@@ -1,0 +1,20 @@
+version = 1
+name = "Tidal Glass"
+wm = "generic"
+requires = []
+palette = ["#112339", "#e4f2ff", "#7ce7d9", "#ffe9b8", "#559adb", "#ff8691"]
+
+[[files]]
+path = "kitty/current-theme.conf"
+sha256 = "8388af537d4ceb18147db6bc506d83a3f4c207f8a217a88b4cb719a3d1912c2d"
+executable = false
+
+[[files]]
+path = "rofi/rice.rasi"
+sha256 = "2827dfc08732c20fb8eb1ce5e25e1b507318efa68524c6205045b2edde0f56c7"
+executable = false
+
+[[files]]
+path = "waybar/rice-colors.css"
+sha256 = "c5f6209845860f372340a39b51d81fcb9459efc5431df987bf6b764be4fb2c5a"
+executable = false

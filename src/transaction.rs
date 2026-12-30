@@ -1,155 +1,352 @@
+//! One journal for file profiles and trusted desktop sessions.
 use crate::{
     desktop::Desktop,
+    hypr,
+    reload::Effects,
     store::{Blob, Store, read, write},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
 };
 
-type Snapshot = BTreeMap<String, Option<Blob>>;
+pub type Snapshot = BTreeMap<String, Option<Blob>>;
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Active {
     pub name: Option<String>,
-    wm: Desktop,
-    // Preserve the original value across switches that share a file.
-    originals: Snapshot,
+    pub wm: Desktop,
+    #[serde(default)]
+    pub session_wm: Desktop,
+    pub originals: Snapshot,
+    #[serde(default)]
+    pub effects: Effects,
+    #[serde(default)]
+    pub base: Effects,
+}
+
+impl Active {
+    pub fn session(&self) -> Desktop {
+        if self.session_wm == Desktop::Generic {
+            self.wm
+        } else {
+            self.session_wm
+        }
+    }
+    fn full(&self) -> bool {
+        self.effects.stack.is_some() || self.base.stack.is_some()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Change {
-    target: Active,
-    files: Snapshot,
-    reload: Desktop,
+    pub target: Active,
+    pub files: Snapshot,
+    pub reload: Desktop,
 }
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct State {
     pub active: Active,
     pub undo: Option<Change>,
+    // Includes outgoing paths that undo can still replace.
+    #[serde(default)]
+    pub expected: Snapshot,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Pending {
     state: State,
     rollback: Change,
+    #[serde(default)]
+    attempted: Effects,
 }
 
 pub enum Switch {
     Profile(String),
     Reset,
     Undo,
+    Restore(String),
 }
 
 impl Store {
     pub fn state(&self) -> Result<State> {
         let path = self.root.join("state.json");
-        if path.try_exists()? {
-            read(&path)
-        } else {
-            Ok(State::default())
+        if !path.try_exists()? {
+            return Ok(State::default());
         }
+        let mut state: State = read(&path)?;
+        // v1 did not distinguish profile type from session ownership.
+        if state.active.name.is_some()
+            && state.active.session() == Desktop::Generic
+            && let Some(last) = &state.undo
+        {
+            state.active.session_wm = last.reload;
+        }
+        Ok(state)
+    }
+
+    pub fn idle(&self) -> Result<()> {
+        ensure!(
+            !self.root.join("pending.json").try_exists()?,
+            "Interrupted switch. Run rice-manager recover"
+        );
+        ensure!(
+            !self.legacy_pending()?,
+            "Interrupted legacy switch. Run rice-manager recover --files-only"
+        );
+        Ok(())
     }
 
     fn finish(&self, state: &State) -> Result<()> {
         write(&self.root.join("state.json"), state)?;
+        self.publish_vim(&state.active)?;
         fs::remove_file(self.root.join("pending.json"))?;
         File::open(&self.root)?.sync_all()?;
         Ok(())
     }
 
-    fn execute(&self, change: &Change) -> Result<()> {
-        for (key, b) in &change.files {
-            self.restore(key, b.as_ref())
-                .with_context(|| format!("Restoring {key}"))?;
+    pub fn sample(&self, keys: &Snapshot, persist: bool, links: bool) -> Result<Snapshot> {
+        keys.keys()
+            .map(|k| Ok((k.clone(), self.examine(k, persist, links)?)))
+            .collect()
+    }
+
+    pub fn verify_files(&self, files: &Snapshot, links: bool) -> Result<()> {
+        for (key, b) in files {
+            if links {
+                self.location(key, false, true)?;
+            } else {
+                self.target(key)?;
+            }
+            for (i, _) in key.match_indices('/') {
+                ensure!(!files.contains_key(&key[..i]), "Conflicting targets: {key}");
+            }
+            if let Some(b) = b {
+                ensure!(links || !b.link, "Unexpected link: {key}");
+                self.verify_blob(key, b)
+                    .with_context(|| format!("Verifying {key}"))?;
+            }
         }
-        change.reload.reload()
+        Ok(())
     }
 
-    pub fn recover(&self) -> Result<()> {
-        let pending: Pending = read(&self.root.join("pending.json"))?;
-        self.execute(&pending.rollback)?;
-        self.finish(&pending.state)
+    // Validate the entire target before replacing even one file.
+    fn execute(&self, change: &Change, old: &Effects, files_only: bool) -> Result<()> {
+        let effects = &change.target.effects;
+        let links = change.target.full() || old.stack.is_some();
+        self.verify_files(&change.files, links)?;
+        if !files_only {
+            hypr::stop(old, effects)?;
+        }
+        for (key, b) in &change.files {
+            if self.examine(key, false, links)? != *b {
+                self.restore(key, b.as_ref(), links)
+                    .with_context(|| format!("Restoring {key}"))?;
+            }
+        }
+        if !files_only {
+            if let Some(stack) = &effects.stack {
+                hypr::session::reload(stack)?;
+            } else {
+                change.reload.reload()?;
+            }
+            self.reload_apps(old, effects);
+        }
+        Ok(())
     }
 
-    pub fn apply(&self, switch: Switch, plan: bool) -> Result<()> {
-        let journal = self.root.join("pending.json");
-        ensure!(
-            !journal.try_exists()?,
-            "Interrupted switch. Run rice-manager recover"
-        );
-        let state = self.state()?;
+    pub fn recover(&self, files_only: bool) -> Result<()> {
+        let path = self.root.join("pending.json");
+        if !path.try_exists()? {
+            if self.legacy_pending()? {
+                return self.recover_legacy(files_only);
+            }
+            println!("No pending switch.");
+            return Ok(());
+        }
+        let pending: Pending = read(&path)?;
+        if !files_only && (pending.rollback.target.full() || pending.attempted.stack.is_some()) {
+            hypr::session::unlocked().context("Outside the session use recover --files-only")?;
+        }
+        self.execute(&pending.rollback,&pending.attempted,files_only)
+            .context("Recovery incomplete. Check files. Without a running desktop use rice-manager recover --files-only")?;
+        self.finish(&pending.state)?;
+        if files_only {
+            println!(
+                "Files restored without reloading the desktop. Restart or reload your session manually."
+            );
+        }
+        Ok(())
+    }
+
+    fn prepare(&self, state: &State, switch: Switch) -> Result<Change> {
         let active = &state.active;
+        let session = active.session();
         let mut next = match switch {
             Switch::Reset => {
-                ensure!(active.name.is_some(), "No profile is active");
+                ensure!(
+                    active.name.is_some() || !active.originals.is_empty(),
+                    "No profile is active"
+                );
                 Change {
-                    target: Active::default(),
+                    target: Active {
+                        effects: active.base.clone(),
+                        base: active.base.clone(),
+                        ..Active::default()
+                    },
                     files: active.originals.clone(),
-                    reload: active.wm,
+                    reload: session,
                 }
             }
             Switch::Profile(name) => {
                 let profile = self.load(&name, true)?;
                 let wm = profile.wm;
-                // Restore files that belong only to the outgoing profile.
+                let reload = if wm == Desktop::Generic { session } else { wm };
                 let mut files = active.originals.clone();
-                for (key, blob) in profile.files {
-                    files.insert(key, Some(blob));
+                let mut originals = Snapshot::new();
+                let mut effects = profile.effects.clone();
+                if effects.stack.is_none() {
+                    effects.stack = active.base.stack.clone();
                 }
-                let reload = if wm == Desktop::Generic {
-                    active.wm
-                } else {
-                    wm
-                };
-                ensure!(
-                    active.wm == Desktop::Generic || active.wm == reload,
-                    "Run rice-manager reset in the previous session first"
-                );
+                let mut incoming: Snapshot = profile
+                    .files
+                    .iter()
+                    .map(|(k, b)| (k.clone(), Some(b.clone())))
+                    .collect();
+                // Only trusted full snapshots mirror entire managed subtrees.
+                if profile.effects.stack.is_some() {
+                    for key in self.expand(&profile)? {
+                        incoming.entry(key).or_insert(None);
+                    }
+                    for key in hypr::absent_files(&profile) {
+                        incoming.entry(key).or_insert(None);
+                    }
+                }
+                for (key, b) in incoming {
+                    originals.insert(key.clone(), None);
+                    files.insert(key, b);
+                }
                 Change {
                     target: Active {
                         name: Some(name),
                         wm,
-                        originals: Snapshot::new(),
+                        session_wm: reload,
+                        originals,
+                        effects,
+                        base: active.base.clone(),
                     },
                     files,
                     reload,
                 }
             }
             Switch::Undo => state.undo.clone().context("Nothing to undo")?,
+            Switch::Restore(id) => {
+                let mut backup = self.read_backup(&id)?;
+                // Restore original values for any additionally managed paths.
+                for (key, b) in &active.originals {
+                    backup.files.entry(key.clone()).or_insert_with(|| b.clone());
+                }
+                if backup.reload == Desktop::Generic {
+                    backup.reload = session;
+                }
+                backup
+            }
         };
+        ensure!(
+            session == Desktop::Generic || session == next.reload,
+            "Run rice-manager reset in the previous session first"
+        );
+        if next.target.name.is_some() && next.target.session() == Desktop::Generic {
+            next.target.session_wm = next.reload;
+        }
+        for hash in next.target.effects.assets() {
+            self.bytes(hash)?;
+        }
+        self.verify_files(&next.files, active.full() || next.target.full())?;
+        Ok(next)
+    }
+
+    pub fn apply(&self, switch: Switch, plan: bool, force: bool, json_output: bool) -> Result<()> {
+        self.idle()?;
+        let state = self.state()?;
+        let active = &state.active;
+        let profile_switch = matches!(switch, Switch::Profile(_));
+        let restore = matches!(switch, Switch::Restore(_));
+        let mut next = self.prepare(&state, switch)?;
+        let links = active.full() || next.target.full();
         let mut missing = next.reload.missing();
         if let Some(name) = &next.target.name {
             let profile = self.load(name, false)?;
-            for item in profile.missing() {
-                if !missing.contains(&item) {
-                    missing.push(item);
-                }
+            missing.extend(profile.missing());
+        }
+        missing.sort();
+        missing.dedup();
+        let mut expected = state.expected.clone();
+        if let Some(name) = &active.name
+            && expected.is_empty()
+        {
+            let p = self.load(name, false)?;
+            expected.extend(p.files.into_iter().map(|(k, b)| (k, Some(b))));
+        }
+        let live = self.sample(&next.files, false, links)?;
+        let mut dirty = vec![];
+        let mut rows = vec![];
+        for (key, target) in &next.files {
+            let now = &live[key];
+            let changed = expected.get(key).is_some_and(|b| b != now)
+                || (target.is_none() && now.is_some() && !expected.contains_key(key) && links);
+            if changed {
+                dirty.push(key.as_str());
             }
+            let status = crate::profiles::status(now, target);
+            rows.push(json!({"path":key,"status":status,"dirty":changed,"executable":target.as_ref().is_some_and(|b|b.mode&0o111!=0)}));
         }
-        for key in next.files.keys() {
-            self.target(key)?;
-            println!("{key}");
-        }
-        println!("Reload: {:?} ({})", next.reload, next.reload.description());
+        let report = json!({"name":next.target.name,"reload":next.reload,"mode":next.reload.description(),
+            "missing":missing,"dirty":dirty,"files":rows,"full":next.target.effects.stack.is_some(),
+            "apps":next.target.effects.apps,"wallpaper":next.target.effects.backend});
         if plan {
-            println!("Missing: {missing:?}");
+            if json_output {
+                println!("{report}");
+            } else {
+                for row in &rows {
+                    println!(
+                        "{} {}{}",
+                        row["status"].as_str().unwrap(),
+                        row["path"].as_str().unwrap(),
+                        if row["dirty"] == true {
+                            " (local changes)"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+                println!(
+                    "Reload: {:?} ({})\nMissing: {missing:?}",
+                    next.reload,
+                    next.reload.description()
+                );
+            }
             return Ok(());
         }
+        ensure!(
+            dirty.is_empty() || force,
+            "Local changes: {}\nUse rice-manager diff, update, backup or --force (creates a rescue backup).",
+            dirty.join(", ")
+        );
         ensure!(missing.is_empty(), "Missing: {missing:?}");
-        let mut before = Snapshot::new();
-        for key in next.files.keys() {
-            before.insert(key.clone(), self.capture(key)?);
-        }
-        if let Some(name) = &next.target.name
-            && next.target.originals.is_empty()
-        {
-            for key in self.load(name, true)?.files.keys() {
-                let original = active.originals.get(key).unwrap_or(&before[key]);
-                next.target.originals.insert(key.clone(), original.clone());
+        self.preflight(&next, &active.effects)?;
+        let before = self.sample(&next.files, true, links)?;
+        ensure!(
+            before == live,
+            "Files changed during preflight. Review the plan again."
+        );
+        if profile_switch {
+            for (key, original) in &mut next.target.originals {
+                *original = active.originals.get(key).unwrap_or(&before[key]).clone();
             }
         }
         let rollback = Change {
@@ -157,32 +354,67 @@ impl Store {
             files: before,
             reload: next.reload,
         };
-        write(
-            &journal,
-            &Pending {
-                state,
-                rollback: rollback.clone(),
-            },
-        )?;
-        if let Err(error) = self.execute(&next) {
-            self.recover().with_context(|| {
-                format!("{error:#}. Rollback incomplete. Check files and run rice-manager recover")
+        if force || restore {
+            self.rescue(&rollback)?;
+        }
+        let pending = Pending {
+            state,
+            rollback,
+            attempted: next.target.effects.clone(),
+        };
+        write(&self.root.join("pending.json"), &pending)?;
+        if let Err(error) = self.execute(&next, &pending.rollback.target.effects, false) {
+            self.recover(false).with_context(|| {
+                format!("{error:#}. Rollback incomplete. Run rice-manager recover")
             })?;
             return Err(error.context("Switch rolled back"));
         }
-        self.finish(&State {
+        let state = State {
             active: next.target,
-            undo: Some(rollback),
-        })
+            undo: Some(pending.rollback),
+            expected: next.files,
+        };
+        self.finish(&state)
+    }
+
+    fn preflight(&self, change: &Change, old: &Effects) -> Result<()> {
+        hypr::preflight(self, change, old)?;
+        if change.reload == Desktop::Niri && change.files.contains_key("niri/config.kdl") {
+            let stage = tempfile::tempdir()?;
+            for (key, blob) in &change.files {
+                if key.starts_with("niri/")
+                    && let Some(b) = blob
+                {
+                    crate::store::atomic(&stage.path().join(key), &self.bytes(&b.hash)?, b.mode)?;
+                }
+            }
+            let cfg = stage.path().join("niri/config.kdl");
+            if cfg.is_file() {
+                crate::process::run(
+                    "niri",
+                    &["validate", "-c", cfg.to_str().context("Invalid path")?],
+                )?;
+            }
+        }
+        Ok(())
     }
 }
 
-impl Store {
-    pub fn clear_previous(&self) -> Result<()> {
-        self.idle()?;
-        if self.state()?.undo.is_some() {
-            write(&self.root.join("state.json"), &State::default())?;
+pub fn references(value: &Value, marked: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::Array(values) => {
+            for v in values {
+                references(v, marked)
+            }
         }
-        Ok(())
+        Value::Object(map) => {
+            for v in map.values() {
+                references(v, marked)
+            }
+        }
+        Value::String(s) if s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()) => {
+            marked.insert(s.clone());
+        }
+        _ => {}
     }
 }

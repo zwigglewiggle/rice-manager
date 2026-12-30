@@ -1,6 +1,5 @@
 //! Portable bundles contain configuration files and metadata, never hooks.
 use crate::{
-    collection::Collection,
     desktop::Desktop,
     store::{Blob, Profile, Store, atomic, digest, write},
 };
@@ -10,7 +9,6 @@ use std::{
     collections::BTreeMap,
     fs,
     io::Read,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -26,6 +24,9 @@ struct Manifest {
     #[serde(default)]
     requires: Vec<String>,
     preview_sha256: Option<String>,
+    wallpaper_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    palette: Vec<String>,
     files: Vec<Entry>,
 }
 
@@ -64,18 +65,27 @@ fn key_valid(key: &str) -> Result<()> {
         "Invalid portable path: {key}"
     );
     ensure!(
-        !matches!(
-            key,
-            "hypr/monitors.conf"
-                | "hypr/workspaces.conf"
-                | "hypr/hypridle.conf"
-                | "hypr/monitors.lua"
-                | "hypr/workspaces.lua"
-                | "monitors.xml"
-                | "kwinoutputconfig.json"
-        ),
+        !crate::profiles::machine(key),
         "Machine-specific file excluded: {key}"
     );
+    for blocked in [
+        "@home",
+        "systemd",
+        "autostart",
+        "autostart-scripts",
+        "environment.d",
+        "plasma-workspace/env",
+        "plasma-workspace/shutdown",
+        "fish/conf.d",
+        "xdg/autostart",
+        "systemd/user-generators",
+        "systemd/user-environment-generators",
+    ] {
+        ensure!(
+            key != blocked && !key.starts_with(&format!("{blocked}/")),
+            "Blocked startup or reserved path: {key}"
+        );
+    }
     Ok(())
 }
 
@@ -114,6 +124,7 @@ struct Bundle {
     manifest: Manifest,
     files: BTreeMap<String, Vec<u8>>,
     preview: Option<Vec<u8>>,
+    wallpaper: Option<Vec<u8>>,
 }
 
 impl Bundle {
@@ -144,6 +155,17 @@ impl Bundle {
             self.preview.as_deref().map(digest) == m.preview_sha256,
             "Preview checksum mismatch"
         );
+        ensure!(
+            self.wallpaper.as_deref().map(digest) == m.wallpaper_sha256,
+            "Wallpaper checksum mismatch"
+        );
+        ensure!(
+            self.wallpaper
+                .as_ref()
+                .is_none_or(|d| d.len() as u64 <= MAX_FILE),
+            "Wallpaper too large"
+        );
+        crate::reload::validate_palette(&m.palette)?;
         if let Some(data) = &self.preview {
             ensure!(data.len() as u64 <= MAX_FILE, "Preview too large");
         }
@@ -156,7 +178,7 @@ impl Bundle {
             "Expected bundle directory"
         );
         let text = String::from_utf8(limited(&dir.join("rice.toml"), 1024 * 1024)?)?;
-        let manifest: Manifest = Manifest::decode(&text).context("Invalid rice.toml")?;
+        let manifest: Manifest = toml::from_str(&text).context("Invalid rice.toml")?;
         store.manifest(&manifest.name)?;
         ensure!(
             manifest.version == 1 && manifest.files.len() <= 4096,
@@ -178,7 +200,13 @@ impl Bundle {
             .as_ref()
             .map(|_| limited(&dir.join("preview"), MAX_FILE))
             .transpose()?;
+        let wallpaper = manifest
+            .wallpaper_sha256
+            .as_ref()
+            .map(|_| limited(&dir.join("wallpaper"), MAX_FILE))
+            .transpose()?;
         let bundle = Self {
+            wallpaper,
             manifest,
             files,
             preview,
@@ -187,59 +215,151 @@ impl Bundle {
         Ok(bundle)
     }
 
+    fn report(&self, contents: bool) -> serde_json::Value {
+        let m = &self.manifest;
+        let mut budget: usize = 1024 * 1024;
+        let mut files = vec![];
+        for file in &m.files {
+            let bytes = &self.files[&file.path];
+            let mut warnings = vec![];
+            let lower = file.path.to_lowercase();
+            if file.executable {
+                warnings.push("executable");
+            }
+            if [
+                ".py", ".lua", ".sh", ".bash", ".zsh", ".fish", ".vim", ".js", ".qml", ".desktop",
+            ]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+            {
+                warnings.push("script or application code");
+            }
+            if [
+                ".env",
+                "token",
+                "secret",
+                "credentials",
+                "passwd",
+                "id_rsa",
+                "id_ed25519",
+                "password",
+                "private_key",
+            ]
+            .iter()
+            .any(|s| lower.contains(s))
+            {
+                warnings.push("possible private file");
+            }
+            let text = std::str::from_utf8(bytes)
+                .ok()
+                .filter(|s| !s.contains('\0'));
+            if let Some(s) = text {
+                if s.contains("/home/") {
+                    warnings.push("personal home path");
+                }
+                if s.lines().any(|l| {
+                    let l = l.to_ascii_lowercase();
+                    [
+                        "exec",
+                        "spawn-at-startup",
+                        "spawn(",
+                        "os.system",
+                        "subprocess",
+                        "run-shell",
+                    ]
+                    .iter()
+                    .any(|s| l.contains(s))
+                }) {
+                    warnings.push("execution directive");
+                }
+            }
+            let shown = if contents {
+                text.map(|s| {
+                    let mut n = s.len().min(64 * 1024).min(budget);
+                    while !s.is_char_boundary(n) {
+                        n -= 1;
+                    }
+                    budget -= n;
+                    &s[..n]
+                })
+            } else {
+                None
+            };
+            files.push(
+                serde_json::json!({"path":file.path,"size":bytes.len(),"sha256":file.sha256,
+                "executable":file.executable,"warnings":warnings,"content":shown,
+                "truncated":shown.is_some_and(|s|s.len()!=bytes.len())}),
+            );
+        }
+        serde_json::json!({"name":m.name,"wm":m.wm,"requires":m.requires,"files":files,
+            "palette":m.palette,"preview":self.preview.is_some(),"wallpaper":self.wallpaper.is_some(),
+            "id":digest(toml::to_string(m).expect("serializable manifest").as_bytes())})
+    }
     fn describe(&self) {
         let m = &self.manifest;
         println!("{} · {:?} · {} files", m.name, m.wm, m.files.len());
         println!("Requirements: {}", m.requires.join(", "));
-        for file in &m.files {
-            println!(
-                "{}{}",
-                file.path,
-                if file.executable { " (executable)" } else { "" }
-            );
+        for file in self.report(false)["files"].as_array().unwrap() {
+            println!("{}", file["path"].as_str().unwrap());
+            for w in file["warnings"].as_array().unwrap() {
+                println!("  Warning: {}", w.as_str().unwrap());
+            }
         }
+        println!(
+            "Review before use. Desktop configurations can run programs. Checksums do not establish trust."
+        );
     }
 }
 
-pub fn inspect(store: &Store, dir: &Path) -> Result<()> {
-    Bundle::load(store, dir)?.describe();
+pub fn inspect(store: &Store, dir: &Path, json: bool) -> Result<()> {
+    let bundle = Bundle::load(store, dir)?;
+    if json {
+        println!("{}", bundle.report(true));
+    } else {
+        bundle.describe();
+    }
     Ok(())
 }
 
 pub fn import(
     store: &Store,
-    collection: Option<&Collection>,
     dir: &Path,
     name: Option<String>,
+    reviewed: Option<String>,
 ) -> Result<()> {
     let bundle = Bundle::load(store, dir)?;
+    if let Some(id) = reviewed {
+        ensure!(
+            bundle.report(false)["id"] == id,
+            "Bundle changed since inspection"
+        );
+    }
     let m = bundle.manifest;
     let name = name.unwrap_or(m.name);
     let dst = store.manifest(&name)?;
-    ensure!(
-        !dst.try_exists()? && !collection.is_some_and(|c| c.contains(&name)),
-        "Name in use. Choose --name"
-    );
-    let mut files = BTreeMap::new();
+    ensure!(!dst.try_exists()?, "Name in use. Choose --name");
+    let mut profile = Profile::new(m.wm, vec![]);
+    profile.requires = m.requires;
     for entry in m.files {
         store.target(&entry.path)?;
         let hash = store.put(&bundle.files[&entry.path])?;
-        files.insert(
+        profile.sources.push(entry.path.clone());
+        profile.files.insert(
             entry.path,
             Blob {
                 hash,
                 mode: if entry.executable { 0o700 } else { 0o600 },
+                link: false,
             },
         );
     }
-    let preview = bundle.preview.as_ref().map(|p| store.put(p)).transpose()?;
-    let profile = Profile {
-        version: 1,
-        wm: m.wm,
-        files,
-        preview,
-        requires: m.requires,
-    };
+    profile.preview = bundle.preview.as_ref().map(|p| store.put(p)).transpose()?;
+    profile.effects.wallpaper = bundle
+        .wallpaper
+        .as_ref()
+        .map(|p| store.put(p))
+        .transpose()?;
+    profile.effects.palette = m.palette;
     write(&dst, &profile)?;
     println!(
         "Imported {name}. Review files before use. Missing: {:?}",
@@ -250,178 +370,173 @@ pub fn import(
 
 pub fn export(
     store: &Store,
-    collection: Option<&Collection>,
     name: &str,
     dst: &Path,
     keys: Vec<String>,
+    dry_run: bool,
+    as_json: bool,
 ) -> Result<()> {
     ensure!(
-        !dst.try_exists()? && !dst.is_symlink(),
+        dry_run || !dst.try_exists()? && !dst.is_symlink(),
         "Choose a new directory"
     );
+    let profile = store.load(name, true)?;
+    let full = profile.effects.stack.is_some();
+    ensure!(
+        !full || !keys.is_empty(),
+        "Choose individual config files with --file for full profiles"
+    );
+    let selected = if keys.is_empty() {
+        profile.files.keys().cloned().collect()
+    } else {
+        keys
+    };
     let mut files = BTreeMap::new();
     let mut entries = vec![];
     let mut remaining = MAX_TOTAL;
-    let mut add = |path: String, bytes: Vec<u8>, executable: bool| -> Result<()> {
-        key_valid(&path)?;
+    for key in selected {
+        key_valid(&key)?;
+        let b = profile.files.get(&key).context("Unknown profile file")?;
+        ensure!(!b.link, "Links are local only");
+        let bytes = store.bytes(&b.hash)?;
         ensure!(
             bytes.len() as u64 <= MAX_FILE.min(remaining),
             "Size limit exceeded"
         );
         remaining -= bytes.len() as u64;
         entries.push(Entry {
-            sha256: digest(&bytes),
-            path: path.clone(),
-            executable,
+            sha256: b.hash.clone(),
+            path: key.clone(),
+            executable: b.mode & 0o100 != 0,
         });
-        ensure!(files.insert(path, bytes).is_none(), "Duplicate file");
-        Ok(())
-    };
-    let (wm, requires, preview) = if let Some(c) = collection.filter(|c| c.contains(name)) {
-        ensure!(
-            !keys.is_empty(),
-            "Choose individual config files with --file for full profiles"
-        );
-        let config = c.intact(store, name)?.join("home/.config");
-        for key in keys {
-            let path = under(&config, &key)?;
-            let bytes = limited(&path, MAX_FILE)?;
-            add(
-                key,
-                bytes,
-                path.metadata()?.permissions().mode() & 0o100 != 0,
-            )?;
-        }
-        (Desktop::Hyprland, vec![], None)
+        ensure!(files.insert(key, bytes).is_none(), "Duplicate file");
+    }
+    let preview_sha256 = if full { None } else { profile.preview };
+    let wallpaper_sha256 = if full {
+        None
     } else {
-        let profile = store.load(name, true)?;
-        let selected = if keys.is_empty() {
-            profile.files.keys().cloned().collect()
-        } else {
-            keys
-        };
-        for key in selected {
-            let blob = profile.files.get(&key).context("Unknown profile file")?;
-            add(key, store.bytes(&blob.hash)?, blob.mode & 0o100 != 0)?;
-        }
-        (
-            profile.wm,
-            profile.requires,
-            profile.preview.map(|h| store.bytes(&h)).transpose()?,
-        )
+        profile.effects.wallpaper
     };
+    let preview = preview_sha256
+        .as_ref()
+        .map(|h| store.bytes(h))
+        .transpose()?;
+    let wallpaper = wallpaper_sha256
+        .as_ref()
+        .map(|h| store.bytes(h))
+        .transpose()?;
     let manifest = Manifest {
         version: 1,
         name: name.into(),
-        wm,
-        requires,
-        preview_sha256: preview.as_deref().map(digest),
+        wm: profile.wm,
+        requires: profile.requires,
+        preview_sha256,
+        wallpaper_sha256,
+        palette: profile.effects.palette,
         files: entries,
     };
     let bundle = Bundle {
         manifest,
         files,
         preview,
+        wallpaper,
     };
     bundle.validate()?;
+    let data = toml::to_string(&bundle.manifest)?;
+    ensure!(data.len() <= 1024 * 1024, "Manifest too large");
+    if as_json {
+        println!("{}", bundle.report(false));
+    } else {
+        bundle.describe();
+        println!(
+            "Check for private paths, credentials, screenshots and redistribution rights before sharing."
+        );
+    }
+    if dry_run {
+        return Ok(());
+    }
     let parent = dst
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let stage = tempfile::tempdir_in(parent)?;
-    let data = bundle.manifest.encode()?;
-    ensure!(data.len() <= 1024 * 1024, "Manifest too large");
     atomic(&stage.path().join("rice.toml"), data.as_bytes(), 0o600)?;
     for (key, bytes) in &bundle.files {
         atomic(&stage.path().join("config").join(key), bytes, 0o600)?;
     }
-    if let Some(bytes) = &bundle.preview {
-        atomic(&stage.path().join("preview"), bytes, 0o600)?;
+    for (key, data) in [
+        ("preview", &bundle.preview),
+        ("wallpaper", &bundle.wallpaper),
+    ] {
+        if let Some(bytes) = data {
+            atomic(&stage.path().join(key), bytes, 0o600)?;
+        }
     }
     fs::rename(stage.path(), dst)?;
-    bundle.describe();
-    println!("Check for private paths, credentials and redistribution rights before sharing.");
+    let _ = stage.keep();
     Ok(())
 }
 
-// Version 1 accepts a strict line-oriented TOML subset. Double-quoted strings
-// and one-line arrays use the common TOML/JSON representation.
-impl Manifest {
-    fn encode(&self) -> Result<String> {
-        use std::fmt::Write;
-        let mut out = format!(
-            "version = 1\nname = {}\nwm = {}\nrequires = {}\n",
-            serde_json::to_string(&self.name)?,
-            serde_json::to_string(&self.wm)?,
-            serde_json::to_string(&self.requires)?
-        );
-        if let Some(hash) = &self.preview_sha256 {
-            writeln!(out, "preview_sha256 = \"{hash}\"")?;
-        }
-        for item in &self.files {
-            writeln!(
-                out,
-                "\n[[files]]\npath = {}\nsha256 = \"{}\"\nexecutable = {}",
-                serde_json::to_string(&item.path)?,
-                item.sha256,
-                item.executable
-            )?;
-        }
-        Ok(out)
+pub fn community(store: &Store) -> Result<serde_json::Value> {
+    let exe = std::env::current_exe()?;
+    let mut roots = vec![
+        exe.parent()
+            .unwrap()
+            .join("../share/rice-manager/community"),
+        store.root.join("community"),
+    ];
+    if cfg!(debug_assertions) {
+        roots.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("community"));
     }
-
-    fn decode(text: &str) -> Result<Self> {
-        use serde_json::{Map, Value};
-        let mut root = Map::new();
-        let mut files: Vec<Value> = Vec::new();
-        for (index, line) in text.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if line == "[[files]]" {
-                ensure!(files.len() < 4096, "Too many files");
-                files.push(Value::Object(Map::new()));
-                continue;
-            }
-            let (key, value) = line.split_once('=').context("Expected key = value")?;
-            let key = key.trim();
-            let value = value.trim();
-            ensure!(
-                matches!(
-                    key,
-                    "version"
-                        | "wm"
-                        | "name"
-                        | "requires"
-                        | "preview_sha256"
-                        | "path"
-                        | "sha256"
-                        | "executable"
-                ),
-                "Unknown field: {key}"
-            );
-            let data: Value = serde_json::from_str(value)
-                .with_context(|| format!("Invalid value on line {}", index + 1))?;
-            ensure!(
-                match key {
-                    "version" => data.is_u64(),
-                    "executable" => data.is_boolean(),
-                    "requires" => data.is_array(),
-                    _ => data.is_string(),
-                },
-                "Invalid field type: {key}"
-            );
-            let table = match files.last_mut() {
-                Some(Value::Object(t)) => t,
-                _ => &mut root,
-            };
-            ensure!(
-                table.insert(key.to_owned(), data).is_none(),
-                "Duplicate key: {key}"
-            );
+    let mut items = BTreeMap::new();
+    for dir in roots {
+        if !dir.is_dir() || dir.is_symlink() {
+            continue;
         }
-        root.insert("files".into(), Value::Array(files));
-        Ok(serde_json::from_value(Value::Object(root))?)
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let path = entry.path();
+            match Bundle::load(store, &path) {
+                Ok(bundle) => {
+                    let mut row = bundle.report(false);
+                    row["folder"] = serde_json::json!(path);
+                    if bundle.preview.is_some() {
+                        row["photo"] = serde_json::json!(path.join("preview"));
+                    }
+                    if bundle.wallpaper.is_some() {
+                        row["wall"] = serde_json::json!(path.join("wallpaper"));
+                    }
+                    items.entry(bundle.manifest.name).or_insert(row);
+                }
+                Err(e) => eprintln!("Ignoring {}: {e:#}", path.display()),
+            }
+        }
+    }
+    Ok(serde_json::json!(items.into_values().collect::<Vec<_>>()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn blocked_paths() {
+        for key in [
+            "autostart/a.desktop",
+            "systemd/user/a.service",
+            "autostart-scripts/a",
+            "fish/conf.d/a",
+            "environment.d/x",
+            "plasma-workspace/env/x",
+            "plasma-workspace/shutdown/x",
+            "../x",
+            "a//b",
+            "@home/.local/share/a",
+        ] {
+            assert!(key_valid(key).is_err(), "{key}");
+        }
+        assert!(key_valid("waybar/config.jsonc").is_ok());
     }
 }

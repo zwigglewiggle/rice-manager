@@ -1,28 +1,33 @@
-# Local checkout build. Run makepkg in packaging/arch.
+# Build an unmodified local checkout as a regular user.
 pkgname=rice-manager
-pkgver=0.2.0
+pkgver=1.0.0rc1
 pkgrel=1
 pkgdesc='Desktop profile manager with a Rust CLI and Qt gallery'
 arch=('x86_64' 'aarch64')
 url='https://github.com/zwigglewiggle/rice-manager'
 license=('MIT')
 depends=('glibc' 'gcc-libs' 'qt6-base' 'coreutils')
-makedepends=('cargo' 'cmake')
-checkdepends=('rsync')
+makedepends=('cargo' 'cmake' 'qt6-tools')
+checkdepends=('rsync' 'vim')
 optdepends=('hyprland: Hyprland sessions'
             'sway: Sway IPC'
             'i3-wm: i3 IPC'
             'niri: Niri configuration validation'
             'qtile: Qtile IPC'
-            'rsync: full Hyprland profiles'
+            'rsync: import Hyprland component trees'
             'qt6-imageformats: extra preview image formats'
-            'grim: full-profile screen capture')
+            'qt6-wayland: gallery on Wayland'
+            'grim: Wayland screenshots'
+            'maim: X11 screenshots'
+            'scrot: alternative X11 screenshots'
+            'procps-ng: refresh Waybar and Kitty'
+            'vim: optional color integration')
 options=('!lto' '!debug')
 
 prepare() {
     cd "$startdir/../.."
     mkdir -p "$srcdir/$pkgname"
-    cp -a Cargo.toml Cargo.lock CMakeLists.txt LICENSE README.md src tests gui "$srcdir/$pkgname/"
+    cp -a Cargo.toml Cargo.lock CMakeLists.txt LICENSE README.md src tests gui community integrations "$srcdir/$pkgname/"
     mkdir -p "$srcdir/$pkgname/packaging"
     cp packaging/rice-manager.desktop "$srcdir/$pkgname/packaging/"
     cd "$srcdir/$pkgname"
@@ -33,13 +38,14 @@ build() {
     cd "$srcdir/$pkgname"
     CARGO_TARGET_DIR="$PWD/target" cargo build --frozen --release
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
-    cmake --build build
+    cmake --build build --parallel 3
 }
 
 check() {
     cd "$srcdir/$pkgname"
     CARGO_TARGET_DIR="$PWD/target" cargo test --frozen --release
     sh tests/gallery.sh target/release/rice-manager build/rice-gallery
+    sh tests/vim.sh target/release/rice-manager
 }
 
 package() {

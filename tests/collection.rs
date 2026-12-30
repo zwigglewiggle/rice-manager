@@ -16,7 +16,7 @@ fn import_switch_rollback_and_undo_without_an_external_manager() {
     let fake = bin.join("fake");
     fs::write(&fake,r#"#!/bin/sh
 case "${0##*/}" in
- Hyprland) echo 'config ok';;
+ Hyprland) touch "$HOME/evaluated";echo 'config ok';;
  loginctl) if test -f "$HOME/locked";then echo yes;else echo no;fi;;
  hyprctl) if test "$1" = configerrors && test -f "$HOME/reject";then rm "$HOME/reject";echo rejected;fi;;
  qs) exit 0;;
@@ -39,7 +39,7 @@ esac
             "home/.local/state/quickshell/user/generated/colors.json",
             "{}",
         ),
-        ("icons/item", "icon"),
+        ("home/.config/quickshell/ii/assets/icons/item", "icon"),
     ] {
         let path = profile.join(key);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -49,8 +49,15 @@ esac
             format!("{:x}", Sha256::digest(value)).into(),
         );
     }
-    symlink("item", profile.join("icons/link")).unwrap();
-    manifest.insert("icons/link".into(), "link item".into());
+    symlink(
+        "item",
+        profile.join("home/.config/quickshell/ii/assets/icons/link"),
+    )
+    .unwrap();
+    manifest.insert(
+        "home/.config/quickshell/ii/assets/icons/link".into(),
+        "link item".into(),
+    );
     fs::write(
         profile.join("hashes.json"),
         serde_json::to_vec(&manifest).unwrap(),
@@ -93,6 +100,10 @@ esac
     assert_eq!(cli(&["list"], true), "Example\n");
     cli(&["plan", "Example"], true);
     assert_eq!(fs::read(&lock).unwrap(), b"old");
+    assert!(
+        !home.join("evaluated").exists(),
+        "migration and plan ran Lua"
+    );
     fs::write(home.join("locked"), "").unwrap();
     cli(&["use", "Example"], false);
     fs::remove_file(home.join("locked")).unwrap();
@@ -109,16 +120,47 @@ esac
     let catalog: serde_json::Value = serde_json::from_str(&cli(&["catalog"], true)).unwrap();
     assert_eq!(catalog["items"][0]["fav"], true);
     let data = home.join(".local/share/rice-manager");
-    let index: serde_json::Value =
-        serde_json::from_slice(&fs::read(data.join("collection.json")).unwrap()).unwrap();
-    let path = data
-        .join(index["generation"].as_str().unwrap())
-        .join("profiles/Example");
-    assert!(path.join("icons/link").is_symlink());
-    fs::remove_file(profile.join("icons/link")).unwrap();
-    symlink("../../../../outside", profile.join("icons/link")).unwrap();
+    let data_file = data.join("profiles/Example.json");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(data_file).unwrap()).unwrap();
+    assert_eq!(manifest["version"], 2);
+    assert_eq!(
+        manifest["files"]["quickshell/ii/assets/icons/link"]["link"],
+        true
+    );
+    assert_eq!(
+        fs::read_link(home.join(".config/quickshell/ii/assets/icons/link")).unwrap(),
+        std::path::Path::new("item")
+    );
+    fs::remove_file(profile.join("home/.config/quickshell/ii/assets/icons/link")).unwrap();
+    symlink(
+        "../../../../../../../../outside",
+        profile.join("home/.config/quickshell/ii/assets/icons/link"),
+    )
+    .unwrap();
     cli(&["import-rice"], false);
-    assert_eq!(cli(&["list"], true), "Example\n");
-    fs::write(path.join("icons/item"), "broken").unwrap();
+    // A migrated profile remains usable independently of the source tree.
+    cli(&["check", "Example"], true);
+    fs::write(&lock, "unsaved").unwrap();
+    let extra = home.join(".config/hypr/new.txt");
+    fs::write(&extra, "added").unwrap();
     cli(&["use", "Example"], false);
+    assert_eq!(fs::read(&lock).unwrap(), b"unsaved");
+    assert_eq!(fs::read(&extra).unwrap(), b"added");
+    let report: serde_json::Value =
+        serde_json::from_str(&cli(&["plan", "Example", "--json"], true)).unwrap();
+    assert_eq!(report["dirty"].as_array().unwrap().len(), 2);
+    cli(&["use", "Example", "--force"], true);
+    assert!(!extra.exists());
+    cli(&["undo"], true);
+    assert_eq!(fs::read(&extra).unwrap(), b"added");
+    let hash = manifest["files"]["quickshell/ii/assets/icons/item"]["hash"]
+        .as_str()
+        .unwrap();
+    fs::write(data.join("objects").join(hash), "broken").unwrap();
+    cli(&["use", "Example"], false);
+    // A fresh store still rejects a linked source that escapes the tree.
+    fs::rename(&data, home.join("saved-store")).unwrap();
+    cli(&["migrate"], false);
+    assert!(cli(&["list"], true).is_empty());
 }
