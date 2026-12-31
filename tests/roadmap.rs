@@ -343,6 +343,42 @@ fn fixed_app_reload_capture_and_palette() {
 }
 
 #[test]
+fn hyprpaper_uses_the_current_ipc_request() {
+    let h = Home::new();
+    // hyprctl accepts only these requests since hyprpaper 0.8.
+    h.stub(
+        "hyprctl",
+        r#"case "$1 $2" in
+  "hyprpaper wallpaper"|"hyprpaper listactive") ;;
+  *) echo "error: invalid hyprpaper request"; exit 1;;
+esac"#,
+    );
+    h.file("theme", "wall");
+    let image = h.path("wall.png");
+    fs::write(&image, "image").unwrap();
+    h.ok(&[
+        "save",
+        "Wall",
+        "--wm",
+        "generic",
+        "--wallpaper",
+        image.to_str().unwrap(),
+        "--backend",
+        "hyprpaper",
+        "theme",
+    ]);
+    h.ok(&["use", "Wall"]);
+    let log = fs::read_to_string(h.path("log")).unwrap();
+    let request = log
+        .lines()
+        .find_map(|l| l.strip_prefix("hyprctl hyprpaper wallpaper ,"))
+        .unwrap_or_else(|| panic!("Unexpected request: {log}"));
+    let (path, fit) = request.rsplit_once(',').unwrap();
+    assert_eq!(fs::read(path).unwrap(), b"image");
+    assert_eq!(fit, "cover");
+}
+
+#[test]
 fn schedule_uses_real_binary_and_renames_references() {
     let h = Home::new();
     h.pair();

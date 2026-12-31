@@ -175,6 +175,7 @@ rollback. Optional refresh failures print warnings.
   to your user and display. Foot checks configuration for new terminals.
 - `--wallpaper PATH --backend awww|swww|swaybg|hyprpaper|feh|none`.
   The default is preview only. Start the relevant daemon beforehand.
+  The hyprpaper backend needs version 0.8 or later.
   Swaybg uses a dedicated systemd user unit. External wallpaper state from
   before the first profile cannot generally be recovered.
 - `--palette '#112233,#eeeeee,#85efcc,#ffcb88,#abceff,#ff7788'` or

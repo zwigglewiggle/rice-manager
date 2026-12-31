@@ -211,7 +211,11 @@ impl Store {
                 run("feh", &["--no-fehbg", "--bg-fill", path])?;
             }
             Backend::Hyprpaper => {
-                run("hyprctl", &["hyprpaper", "reload", &format!(",{path}")])?;
+                // An empty monitor name applies the image to every output.
+                run(
+                    "hyprctl",
+                    &["hyprpaper", "wallpaper", &format!(",{path},cover")],
+                )?;
             }
             Backend::Swaybg => {
                 run(
