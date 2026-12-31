@@ -1,12 +1,12 @@
 # Build an unmodified local checkout as a regular user.
 pkgname=rice-manager
-pkgver=1.0.0rc1
+pkgver=0.3.0beta1
 pkgrel=1
 pkgdesc='Desktop profile manager with a Rust CLI and Qt gallery'
 arch=('x86_64' 'aarch64')
 url='https://github.com/zwigglewiggle/rice-manager'
 license=('MIT')
-depends=('glibc' 'gcc-libs' 'qt6-base' 'coreutils')
+depends=('glibc' 'libgcc' 'libstdc++' 'qt6-base' 'coreutils')
 makedepends=('cargo' 'cmake' 'qt6-tools')
 checkdepends=('rsync' 'vim')
 optdepends=('hyprland: Hyprland sessions'

@@ -5,6 +5,8 @@ test "$#" -eq 1
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 bsdtar -xf "$1" -C "$stage"
+grep -Fxq 'depend = libgcc' "$stage/.PKGINFO"
+grep -Fxq 'depend = libstdc++' "$stage/.PKGINFO"
 app="$stage/usr/bin/rice-manager"
 test -f "$stage/usr/share/licenses/rice-manager/LICENSE"
 desktop-file-validate "$stage/usr/share/applications/rice-manager.desktop"

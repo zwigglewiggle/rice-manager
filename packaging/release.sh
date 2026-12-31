@@ -3,8 +3,9 @@
 set -euo pipefail
 export LC_ALL=C
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$ ]]
 pkgver=${version/-rc./rc}
+pkgver=${pkgver/-beta./beta}
 grep -qx "pkgver=$pkgver" packaging/arch/PKGBUILD
 out=$(realpath -m "${1:-build/release}")
 mkdir -p "$out"

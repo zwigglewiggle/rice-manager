@@ -3,6 +3,7 @@ set -euo pipefail
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 bsdtar -xf "$1" -C "$stage"
+grep -Fxq 'depend = libgcc' "$stage/.PKGINFO"
 app="$stage/usr/bin/rice-manager"
 test -f "$stage/usr/share/licenses/rice-manager-cli/LICENSE"
 test ! -e "$stage/usr/bin/rice-gallery"

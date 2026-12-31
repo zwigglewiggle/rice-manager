@@ -4,7 +4,7 @@ Save a desktop setup, preview other profiles and switch from a Qt gallery or
 the Rust CLI. Review what will change, keep local edits and return to the
 previous configuration with one command.
 
-**Release candidate · 1.0.0-rc.1** · Linux · MIT · English and German gallery
+**Beta · 0.3.0-beta.1** · Linux · MIT · English and German gallery
 
 ![Rice Manager showing a simulated desktop with the Tidal Glass palette](docs/gallery.png)
 
@@ -18,7 +18,7 @@ From a clean checkout, build the local package as a regular user.
 ```sh
 sudo pacman -S --needed base-devel rust cmake qt6-base qt6-tools rsync vim desktop-file-utils
 (cd packaging/arch && makepkg --cleanbuild --clean)
-pkg="packaging/arch/rice-manager-1.0.0rc1-1-$(uname -m).pkg.tar.zst"
+pkg="packaging/arch/rice-manager-0.3.0beta1-1-$(uname -m).pkg.tar.zst"
 sh tests/arch-package.sh "$pkg"
 sudo pacman -U "$pkg"
 type -a rice-manager

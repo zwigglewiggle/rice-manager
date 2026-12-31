@@ -6,7 +6,7 @@ is suitable for testing an upstream release archive. The project does not
 assume an AUR entry exists.
 
 1. Check the version in Cargo.toml, Cargo.lock, the local PKGBUILD and the
-   README. A Cargo version like `1.0.0-rc.1` maps to `1.0.0rc1` in pacman.
+   README. A Cargo version like `0.3.0-beta.1` maps to `0.3.0beta1` in pacman.
 2. Run the tests from [CONTRIBUTING](../CONTRIBUTING.md). Check a fresh
    Arch user, the official package build, both headless IPC jobs, interrupted
    recovery, a trusted legacy migration and a manual desktop login.

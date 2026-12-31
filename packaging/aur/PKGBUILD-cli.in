@@ -6,7 +6,7 @@ pkgdesc='Desktop profile manager for Linux (command line)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/zwigglewiggle/rice-manager'
 license=('MIT')
-depends=('glibc' 'gcc-libs' 'coreutils')
+depends=('glibc' 'libgcc' 'coreutils')
 makedepends=('cargo')
 optdepends=('rsync: import Hyprland component trees'
             'grim: Wayland screenshots'
