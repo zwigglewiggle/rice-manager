@@ -353,6 +353,7 @@ impl Store {
                 effects: current.effects.clone(),
                 base: current.effects.clone(),
                 underlay: None,
+                source_values: Active::normalized_sources(current, &expected),
             };
             let mut backup = Change {
                 target: active.clone(),
@@ -383,6 +384,7 @@ impl Store {
                 let mut target = state.active.clone();
                 target.name = profiles.contains_key(&old).then_some(old);
                 target.effects = p.effects;
+                target.source_values.clear();
                 state.undo = Some(Change {
                     target,
                     files,

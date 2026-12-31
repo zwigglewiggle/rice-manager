@@ -1,5 +1,6 @@
 //! Trusted Hyprland session adapter. All changes go through Store::apply.
 pub mod create;
+mod helpers;
 mod legacy;
 mod migration;
 pub mod session;
@@ -180,13 +181,13 @@ pub fn preflight(store: &Store, change: &Change, old: &Effects) -> Result<()> {
         session::preflight(old.stack.as_ref().unwrap_or(new), new)?;
         validate_lua(store, change)?;
     } else if old.stack.is_some() {
-        session::unlocked()?;
+        crate::desktop::unlocked()?;
     }
     Ok(())
 }
 pub fn stop(old: &Effects, new: &Effects) -> Result<()> {
     if let Some(old) = &old.stack {
-        session::unlocked()?;
+        crate::desktop::unlocked()?;
         session::stop(old, new.stack.as_ref().unwrap_or(old))?;
     }
     Ok(())

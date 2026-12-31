@@ -29,7 +29,11 @@ esac
     }
     let mut manifest = serde_json::Map::new();
     for (key, value) in [
-        ("info.json", r#"{"name":"Example"}"#),
+        (
+            "info.json",
+            r#"{"name":"Example","wallpaper":"wallpaper.jpg"}"#,
+        ),
+        ("wallpaper.jpg", "synthetic image"),
         ("home/.config/hypr/hyprland.lua", "-- config"),
         ("home/.config/hypr/monitors.conf", "foreign"),
         ("home/.config/hypr/hyprlock.conf", "new"),
@@ -105,6 +109,10 @@ esac
         after_import["dirty"],
         serde_json::json!(["hypr/hyprlock.conf"])
     );
+    let compared: serde_json::Value =
+        serde_json::from_str(&cli(&["diff", "--json"], true)).unwrap();
+    assert_eq!(compared["files"].as_array().unwrap().len(), 1, "{compared}");
+    assert_eq!(compared["files"][0]["path"], "hypr/hyprlock.conf");
     cli(&["use", "Example"], false);
     assert_eq!(fs::read(&lock).unwrap(), b"old");
     assert!(

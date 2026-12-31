@@ -47,6 +47,7 @@ impl Active {
             name: Some(name),
             wm: p.wm,
             session_wm: reload,
+            source_values: Snapshot::new(),
             originals,
             effects,
             base: self.base.clone(),

@@ -1,11 +1,14 @@
-use super::home;
+use super::{
+    helpers::{polkit, qs},
+    home,
+};
+use crate::desktop::{executable, unlocked};
 pub use crate::process::run as cmd;
 use crate::store::{digest, read};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     thread::sleep,
@@ -14,7 +17,6 @@ use std::{
 
 pub const LIVE: &str = ".local/share/rice/active";
 pub const SHELL: &str = ".config/quickshell/ii/shell.qml";
-const POLKIT: &str = "/usr/lib/polkit-kde-authentication-agent-1";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -72,35 +74,6 @@ pub fn wallpaper(root: &Path) -> Result<PathBuf> {
     Ok(files.remove(0))
 }
 
-pub fn executable(name: &str) -> Option<PathBuf> {
-    env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .map(|dir| dir.join(name))
-        .find(|p| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-}
-
-fn qs() -> Result<String> {
-    let bundled = home()?.join(".local/share/ii57/bin/qs");
-    Ok(if bundled.is_file() {
-        bundled.display().to_string()
-    } else {
-        "qs".into()
-    })
-}
-
-pub fn unlocked() -> Result<()> {
-    let sid = env::var("XDG_SESSION_ID").unwrap_or_else(|_| "self".into());
-    ensure!(
-        cmd(
-            "loginctl",
-            &["show-session", &sid, "-p", "LockedHint", "--value"]
-        )? == "no",
-        "Unlock the session first"
-    );
-    Ok(())
-}
 fn unit(role: &str) -> Result<String> {
     let sig = env::var("HYPRLAND_INSTANCE_SIGNATURE")?;
     ensure!(!sig.is_empty(), "No Hyprland session");
@@ -151,9 +124,11 @@ impl Stack {
     }
     pub fn missing(&self) -> Result<Vec<String>> {
         let mut bins = vec!["hyprctl", "Hyprland", "timeout", "loginctl"];
-        let shell = qs()?;
+        let shell;
+        let agent;
         let daemon = format!("{}-daemon", self.background);
         if self.ii() {
+            shell = qs()?;
             bins.push(&shell);
         } else {
             bins.extend([
@@ -169,7 +144,8 @@ impl Stack {
                 bins.push(&daemon);
             }
             if self.polkit {
-                bins.push(POLKIT);
+                agent = polkit()?;
+                bins.push(&agent);
             }
         }
         Ok(bins
@@ -216,7 +192,7 @@ impl Stack {
         let mut jobs = vec![];
         let path = |s: &str| live.join(s).display().to_string();
         if self.polkit {
-            jobs.push(("polkit", vec![POLKIT.into()]));
+            jobs.push(("polkit", vec![polkit()?]));
         }
         let bg = self.background.as_str();
         let mut wall = match bg {
@@ -416,25 +392,23 @@ pub fn reload(stack: &Stack) -> Result<()> {
         cmd("touch", &[&home()?.join(SHELL).display().to_string()])?;
     } else {
         let app = qs()?;
-        let path = env::join_paths(
-            [home()?.join(".local/share/ii57/bin")]
-                .into_iter()
-                .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
-        )?;
-        ensure!(
-            Command::new("timeout")
-                .args(["-k", "2", "15"])
-                .arg(app)
-                .args(["-n", "-d", "-c", "ii"])
-                .env("PATH", path)
-                .env(
-                    "ILLOGICAL_IMPULSE_VIRTUAL_ENV",
-                    home()?.join(".local/state/quickshell/.venv")
-                )
-                .status()?
-                .success(),
-            "Cannot start Quickshell"
-        );
+        let mut start = Command::new("timeout");
+        start
+            .args(["-k", "2", "15"])
+            .arg(&app)
+            .args(["-n", "-d", "-c", "ii"]);
+        if let Some(bin) = Path::new(&app).parent().filter(|p| p.is_absolute()) {
+            let path = env::join_paths(
+                std::iter::once(bin.to_owned())
+                    .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+            )?;
+            start.env("PATH", path);
+        }
+        let venv = home()?.join(".local/state/quickshell/.venv");
+        if env::var_os("ILLOGICAL_IMPULSE_VIRTUAL_ENV").is_none() && venv.is_dir() {
+            start.env("ILLOGICAL_IMPULSE_VIRTUAL_ENV", venv);
+        }
+        ensure!(start.status()?.success(), "Cannot start Quickshell");
     }
     sleep(Duration::from_millis(650));
     wait(qs_alive, "Quickshell unavailable")

@@ -9,10 +9,11 @@ sandbox=$(mktemp -d)
 trap 'rm -rf -- "$sandbox"' EXIT
 export HOME=$sandbox
 export PATH="$HOME/bin:/usr/bin:/bin"
+export RICE_QS="$HOME/helpers/qs" RICE_POLKIT_AGENT="$HOME/helpers/agent"
 unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME DISPLAY DBUS_SESSION_BUS_ADDRESS
 export XDG_RUNTIME_DIR="$HOME/run" WAYLAND_DISPLAY=wayland-test HYPRLAND_INSTANCE_SIGNATURE=fixture
 base="$HOME/.local/share/rice"
-mkdir -p "$base" "$HOME/bin" "$XDG_RUNTIME_DIR"
+mkdir -p "$base" "$HOME/bin" "$HOME/helpers" "$XDG_RUNTIME_DIR"
 cp -a "$old/profiles" "$old/current.json" "$base"
 for part in previews favorites.json vim undo;do
     if test -e "$old/$part"; then cp -a "$old/$part" "$base";fi
@@ -43,11 +44,14 @@ case "${0##*/}" in
 esac
 STUB
 chmod 700 "$HOME/bin/stub"
-for app in qs hyprctl Hyprland loginctl systemctl systemd-run hyprlock rofi wofi fuzzel waybar awww awww-daemon swww swww-daemon mako dunst eww ags swaybg hyprpaper;do ln -s stub "$HOME/bin/$app";done
+ln -s "$HOME/bin/stub" "$RICE_QS"
+ln -s "$HOME/bin/stub" "$RICE_POLKIT_AGENT"
+for app in hyprctl Hyprland loginctl systemctl systemd-run hyprlock rofi wofi fuzzel waybar awww awww-daemon swww swww-daemon mako dunst eww ags swaybg hyprpaper;do ln -s stub "$HOME/bin/$app";done
 "$bin" migrate
 mv "$base/profiles" "$HOME/retired"
 "$bin" check
 "$bin" catalog | jq -e --arg current "$current" '.current==$current and (.items|all(.missing==[]))'
+"$bin" diff --json | jq -e '.files == []'
 test ! -e "$HOME/calls"
 snapshot() { (cd "$HOME" && find .config .local/state .local/share/konsole .local/share/color-schemes -type f -print0 | sort -z | xargs -0r sha256sum); }
 snapshot > "$HOME/before"

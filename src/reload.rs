@@ -155,7 +155,7 @@ impl Store {
     }
 
     pub fn capture_screen(&self) -> Result<Vec<u8>> {
-        crate::hypr::session::unlocked()?;
+        crate::desktop::unlocked()?;
         let tmp = tempfile::tempdir()?;
         let img = tmp.path().join("preview.png");
         let p = img.to_str().context("Invalid path")?;

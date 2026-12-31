@@ -2,7 +2,11 @@ use crate::process::run as invoke;
 use anyhow::{Result, ensure};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
-use std::{env, os::unix::fs::PermissionsExt};
+use std::{
+    env,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -18,12 +22,34 @@ pub enum Desktop {
     Awesome,
 }
 
-pub fn installed(program: &str) -> bool {
-    env::split_paths(&env::var_os("PATH").unwrap_or_default()).any(|p| {
-        p.join(program)
-            .metadata()
+pub fn executable(program: &str) -> Option<PathBuf> {
+    let runnable = |p: &PathBuf| {
+        p.metadata()
             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
+    };
+    if Path::new(program).is_absolute() {
+        let path = PathBuf::from(program);
+        return runnable(&path).then_some(path);
+    }
+    env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(program))
+        .find(runnable)
+}
+
+pub fn installed(program: &str) -> bool {
+    executable(program).is_some()
+}
+
+pub fn unlocked() -> Result<()> {
+    let sid = env::var("XDG_SESSION_ID").unwrap_or_else(|_| "self".into());
+    ensure!(
+        invoke(
+            "loginctl",
+            &["show-session", &sid, "-p", "LockedHint", "--value"]
+        )? == "no",
+        "Unlock the session first"
+    );
+    Ok(())
 }
 
 fn present(key: &str) -> bool {

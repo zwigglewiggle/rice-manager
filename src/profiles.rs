@@ -234,6 +234,8 @@ impl Store {
         p.files = files;
         if p.effects.stack.is_some() {
             self.refresh_hypr(&mut p)?;
+            state.active.source_values =
+                crate::transaction::Active::normalized_sources(&p, &state.expected);
         }
         if active {
             state.active.effects = if let Some(layer) = &state.active.underlay {
@@ -250,16 +252,30 @@ impl Store {
     }
 
     pub fn diff(&self, name: Option<String>, text: bool, as_json: bool) -> Result<()> {
+        let active = self.state()?.active;
         let name = name
-            .or(self.state()?.active.name)
+            .as_deref()
+            .or(active.name.as_deref())
             .context("No active profile. Provide a name.")?;
-        let p = self.load(&name, true)?;
+        let source = if active.name.as_deref() == Some(name) {
+            Some(&active.source_values)
+        } else {
+            active
+                .underlay
+                .as_ref()
+                .filter(|layer| layer.profile.name.as_deref() == Some(name))
+                .map(|layer| &layer.profile.source_values)
+        };
+        let p = self.load(name, true)?;
         let mut keys = self.expand(&p)?;
         keys.extend(p.files.keys().cloned());
         let mut rows = vec![];
         let mut budget: usize = 1024 * 1024;
         for key in keys {
-            let stored = p.files.get(&key).cloned();
+            let stored = source
+                .and_then(|values| values.get(&key))
+                .cloned()
+                .unwrap_or_else(|| p.files.get(&key).cloned());
             let live = self.examine(&key, false, p.effects.stack.is_some())?;
             let change = match status(&stored, &live) {
                 "unchanged" => continue,

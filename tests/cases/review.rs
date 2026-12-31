@@ -277,3 +277,58 @@ fn timer_keeps_xdg_directories_and_does_not_switch_a_different_session() {
         assert_eq!(h.read("theme"), "A");
     }
 }
+
+#[test]
+fn full_profiles_resolve_only_their_own_helpers() {
+    let h = Home::new();
+    h.file("file", "test");
+    for tool in [
+        "hyprctl",
+        "Hyprland",
+        "timeout",
+        "loginctl",
+        "systemctl",
+        "systemd-run",
+        "rofi",
+        "hyprlock",
+        "my shell",
+        "my polkit",
+    ] {
+        h.stub(tool, "exit 1");
+    }
+    for (name, shell) in [("A", "ii"), ("B", "modular")] {
+        h.ok(&["save", name, "--wm", "hyprland", "file"]);
+        let path = h.store(&format!("profiles/{name}.json"));
+        let mut profile: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        profile["effects"]["stack"] = json!({"shell": shell});
+        fs::write(path, profile.to_string()).unwrap();
+    }
+    let report = |shell: &str, agent: &str| -> Value {
+        let out = h.run(
+            &["doctor", "--json"],
+            &[
+                ("HYPRLAND_INSTANCE_SIGNATURE", "fixture"),
+                ("RICE_QS", shell),
+                ("RICE_POLKIT_AGENT", agent),
+            ],
+            true,
+        );
+        serde_json::from_str::<Value>(&out).unwrap()["profiles"].clone()
+    };
+    let qs = h.path("my shell");
+    let agent = h.path("my polkit");
+    let profiles = report(qs.to_str().unwrap(), agent.to_str().unwrap());
+    assert_eq!(profiles[0]["missing"], json!([]));
+    assert_eq!(profiles[1]["missing"], json!([]));
+    let invalid = report("relative path", agent.to_str().unwrap());
+    assert!(invalid[0]["missing"].to_string().contains("RICE_QS"));
+    assert_eq!(invalid[1]["missing"], json!([]));
+    let invalid = report(qs.to_str().unwrap(), "relative path");
+    assert_eq!(invalid[0]["missing"], json!([]));
+    assert!(
+        invalid[1]["missing"]
+            .to_string()
+            .contains("RICE_POLKIT_AGENT")
+    );
+    assert!(!h.path("log").exists(), "doctor must not run a helper");
+}

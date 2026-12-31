@@ -24,6 +24,10 @@ pub struct Active {
     #[serde(default)]
     pub session_wm: Desktop,
     pub originals: Snapshot,
+    // Source values for files normalized for a future activation. They are
+    // valid until this profile is actually installed from the store.
+    #[serde(default, skip_serializing_if = "Snapshot::is_empty")]
+    pub source_values: Snapshot,
     #[serde(default)]
     pub effects: Effects,
     #[serde(default)]
@@ -33,6 +37,17 @@ pub struct Active {
 }
 
 impl Active {
+    pub fn normalized_sources(profile: &crate::store::Profile, raw: &Snapshot) -> Snapshot {
+        profile
+            .files
+            .iter()
+            .filter_map(|(key, converted)| {
+                let source = raw.get(key).cloned().flatten();
+                (source.as_ref() != Some(converted)).then(|| (key.clone(), source))
+            })
+            .collect()
+    }
+
     pub fn session(&self) -> Desktop {
         if self.session_wm == Desktop::Generic {
             self.wm
@@ -205,7 +220,7 @@ impl Store {
             && pending.rollback.session_change()
             && (pending.rollback.target.full() || pending.attempted.stack.is_some())
         {
-            hypr::session::unlocked().context("Outside the session use recover --files-only")?;
+            crate::desktop::unlocked().context("Outside the session use recover --files-only")?;
         }
         let rollback = &pending.rollback;
         let links = rollback.target.full() || pending.attempted.stack.is_some();
@@ -300,6 +315,7 @@ impl Store {
                             effects,
                             base: active.base.clone(),
                             underlay: None,
+                            source_values: Snapshot::new(),
                         },
                         files,
                         local_edits: Snapshot::new(),
