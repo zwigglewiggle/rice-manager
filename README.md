@@ -87,7 +87,8 @@ This example uses an isolated home, file-only profiles and no desktop IPC.
 
 Copper Grove, Plum Dusk and Tidal Glass are original color presets bundled
 with this project. They provide Kitty, Waybar and Rofi snippets and six
-preview colors. They leave the surrounding desktop layout to you. Review
+preview colors. They are applied as overlays, so your active profile and its
+layout stay in place. Review
 `kitty/current-theme.conf` before switching. To load the snippets, include
 `current-theme.conf` from Kitty, import `rice-colors.css` in Waybar CSS and
 use `@import "rice.rasi"` in Rofi. Waybar exposes names such as
@@ -97,6 +98,23 @@ Use `rice-manager community --json` to list verified local folders. Add your
 own under `$XDG_DATA_HOME/rice-manager/community/<folder>/` or submit a
 [community contribution](CONTRIBUTING.md). Browsing is offline. Community
 entries are never activated automatically.
+
+### Overlays
+
+An overlay changes only its own files on top of the active profile, or on
+top of your current files if no profile is active. One overlay can be active
+at a time. Applying another one replaces it. Switching to a regular profile
+ends the overlay.
+
+```sh
+rice-manager save Mint --overlay kitty/current-theme.conf waybar/colors.css
+rice-manager use Mint
+rice-manager clear-overlay
+```
+
+`clear-overlay` restores the files underneath. Remove the overlay before
+updating or deleting its base profile. In the gallery, use the overlay
+option in **New profile** and **Remove overlay…** in the main menu.
 
 ## CLI guide
 
@@ -126,12 +144,14 @@ rice-manager restore BeforeEdits
 | Command | Behavior |
 | --- | --- |
 | `list`, `catalog`, `doctor`, `check [NAME]` | Names, gallery metadata, diagnostics and integrity checks |
-| `plan NAME`, `plan --undo`, `plan --reset`, `plan --restore ID` | Read-only report of affected files, changes, dependencies and reload |
+| `plan NAME`, `plan --undo`, `plan --reset`, `plan --clear-overlay`, `plan --restore ID` | Read-only report of affected files, changes, dependencies and reload |
 | `diff [NAME] [--text]` | Compare saved files with live files, including modes and extra files under selected folders |
 | `use NAME`, `next`, `prev` | Switch profiles in the current desktop session |
+| `save NAME --overlay FILES`, `clear-overlay` | Create an overlay or remove the active one |
 | `update [NAME]` | Replace a saved snapshot from its live sources. Defaults to the active profile |
 | `backup [ID]`, `backups`, `restore ID` | Keep and restore named snapshots of managed files |
 | `forget-backup ID`, `delete NAME` | Remove a backup or an inactive profile |
+| `backups --keep-rescues N [--prune]` | List, or with `--prune` remove, all but the newest N automatic rescue backups |
 | `undo`, `reset`, `recover [--files-only]` | Reverse the previous switch, restore originals or resolve an interrupted transaction |
 | `gc --dry-run`, `gc --prune` | Report unreferenced objects or explicitly remove them |
 
@@ -204,8 +224,19 @@ rice-manager schedule-off
 
 The timer is opt-in. It uses systemd user units and local time. Only an
 unlocked, active session already using one of the two profiles can switch.
-Keep session variables available to the systemd user manager. Missing IPC
-or local edits prevent automatic changes. Reconfigure after moving the binary.
+Missing IPC or local edits prevent automatic changes. Reconfigure after
+moving the binary.
+
+The timer switches once per day or night period and catches up after sleep
+or a late login. If you pick the other profile yourself, it stays until the
+next period begins. The timer pauses while an unscheduled profile or overlay
+is active. To combine both, schedule two overlays on the same base profile.
+
+The systemd user manager needs the variables of your current session. Start
+`rice-manager session-ready` from your desktop's autostart, for example
+`exec rice-manager session-ready` in Sway or i3. It passes on a fixed list of
+display and IPC variables, then runs the timer check. It does nothing while
+the timer is disabled.
 
 ## Portable folders
 
@@ -229,11 +260,16 @@ Back up `~/.local/share/rice` and your desktop configuration. Resolve any
 pending switch in the old version. Use the same user and XDG directories.
 
 ```sh
+rice-manager migrate --dry-run
 rice-manager migrate
 rice-manager check
 rice-manager backups
 rice-manager plan "Original"
 ```
+
+The dry run works on temporary copies and lists local edits that differ from
+the active profile. A [step-by-step guide in German](docs/migration-de.md)
+covers backup, installation, testing and the way back.
 
 The `import-rice` alias performs the same one-time migration. The importer
 checks the existing hashes and creates native v2 profiles, previews and
@@ -251,6 +287,8 @@ sessions may require additional programs, logind and systemd user services.
 The adapter keeps modular assets at `~/.local/share/rice/active`, uses the
 Quickshell generated state directory and manages select Konsole and KDE color
 files. Other desktops can use ordinary file profiles without this adapter.
+Set `RICE_QS` or `RICE_POLKIT_AGENT` to an absolute executable path if
+Quickshell or your polkit agent is not found automatically.
 
 ```sh
 rice-manager full save "My snapshot"

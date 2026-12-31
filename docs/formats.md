@@ -21,7 +21,9 @@ executable = false
 
 The optional top-level `preview_sha256` and `wallpaper_sha256` fields
 reference the two image files. The optional palette lists background,
-foreground, primary, secondary, tertiary and error colors. Import sets
+foreground, primary, secondary, tertiary and error colors. The optional
+`overlay = true` marks a profile that is applied over the active one. Versions
+before 0.3.0 reject this field. Import sets
 private file permissions of 0600 or 0700. Paths must be relative and cannot
 include empty, dot, parent or linked components. Import rejects duplicates,
 unknown fields, invalid dependency names and unsupported versions. Config
@@ -39,7 +41,8 @@ a relative icon link may refer to a stored link destination. Reserved
 `@home/` keys are limited to specific user data subtrees.
 
 `state.json` tracks the active profile, original files, bound session,
-expected post-switch contents and a single undo change. A missing file is
+expected post-switch contents, the profile underneath an active overlay and a
+single undo change. A missing file is
 represented by JSON null. `pending.json` stores the pre-switch state and
 rollback change. Once committed, a transaction deletes its journal. A
 crash while renaming or updating may leave `maintenance.json`. Run
@@ -59,10 +62,12 @@ manually can invalidate recovery.
 | `inspect FOLDER --json` | Review ID, paths, checksums, warnings and bounded contents |
 | `export NAME DIR --dry-run --json` | Export review ID and warnings before writing |
 | `community --json` | Locally available bundles with verified manifests |
+| `migrate --dry-run --json` | Review ID, profiles, local edits and planned backups |
+| `check --json` | Verified profiles, backups and object count |
 | `gc --dry-run --json` | List and combined size of unreachable objects |
 
 Pass the returned ID using `--reviewed ID` to `import`, `export`, `use`,
-`undo`, `reset` or `restore` after reviewing the corresponding report.
+`undo`, `reset`, `clear-overlay`, `restore` or `migrate` after reviewing the corresponding report.
 The command rejects a stale review. This ID binds a local preview to the
 subsequent operation. It does not authenticate a publisher.
 
