@@ -35,6 +35,25 @@ class UiTest : public QObject {
         QCOMPARE(args.last(), "kitty");
     }
 
+    void previewMigration() {
+        QString summary;
+        QTimer::singleShot(0, [&summary] {
+            auto modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!modal)
+                return;
+            if (auto info = modal->findChild<QPlainTextEdit *>())
+                summary = info->toPlainText();
+            modal->reject();
+        });
+        const Row report{{"profiles", QJsonArray{"Old", "Night"}},
+                         {"current", "Old"},
+                         {"dirty", QJsonArray{"fish/config.fish"}},
+                         {"undo_backup", "pre-migration-undo"}};
+        QVERIFY(!Dialogs::migration(nullptr, report));
+        QVERIFY(summary.contains("Night") && summary.contains("fish/config.fish"));
+        QVERIFY(summary.contains("pre-migration-undo"));
+    }
+
     void browseAndSwitch() {
         Gallery w("Dark");
         QSignalSpy ready(&w, &Gallery::loaded);

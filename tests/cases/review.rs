@@ -332,3 +332,55 @@ fn full_profiles_resolve_only_their_own_helpers() {
     );
     assert!(!h.path("log").exists(), "doctor must not run a helper");
 }
+
+#[test]
+fn reset_before_migration_preserves_an_existing_native_undo() {
+    use sha2::{Digest, Sha256};
+    let h = Home::new();
+    h.pair();
+    let old = h.path(".local/share/rice");
+    let profile = old.join("profiles/Legacy");
+    let mut hashes = json!({});
+    for (key, data) in [
+        ("info.json", r#"{"name":"Legacy"}"#),
+        ("home/.config/hypr/hyprland.lua", "-- demo"),
+        ("home/.config/quickshell/ii/shell.qml", "// demo"),
+        ("home/.config/illogical-impulse/config.json", "{}"),
+        (
+            "home/.local/state/quickshell/user/generated/colors.json",
+            "{}",
+        ),
+    ] {
+        let path = profile.join(key);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+        hashes[key] = json!(format!("{:x}", Sha256::digest(data)));
+    }
+    fs::write(profile.join("hashes.json"), hashes.to_string()).unwrap();
+    fs::write(old.join("current.json"), r#""Legacy""#).unwrap();
+    h.fail(&["migrate", "--dry-run"]);
+    h.ok(&["reset"]);
+    let review = h.json(&["migrate", "--dry-run", "--json"]);
+    assert_eq!(review["undo_backup"], "pre-migration-undo");
+    assert!(
+        h.json(&["backups", "--json"])
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let committed = h.json(&[
+        "migrate",
+        "--reviewed",
+        review["id"].as_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(review["profiles"], committed["profiles"]);
+    assert_eq!(h.read("theme"), "baseline");
+    h.ok(&["gc", "--prune"]);
+    let backup: Value =
+        serde_json::from_slice(&fs::read(h.store("backups/pre-migration-undo.json")).unwrap())
+            .unwrap();
+    assert_eq!(backup["target"]["name"], "A");
+    let hash = backup["files"]["theme"]["hash"].as_str().unwrap();
+    assert_eq!(fs::read(h.store("objects").join(hash)).unwrap(), b"A");
+}

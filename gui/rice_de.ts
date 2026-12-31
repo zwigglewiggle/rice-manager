@@ -108,6 +108,42 @@
         <translation>Profil speichern</translation>
     </message>
     <message>
+        <source>Review migration</source>
+        <translation>Migration prüfen</translation>
+    </message>
+    <message>
+        <source>Import your trusted Hyprland collection. Your original profiles and live files stay in place.</source>
+        <translation>Übernimm deine vertraute Hyprland-Sammlung. Die ursprünglichen Profile und die aktuellen Dateien bleiben erhalten.</translation>
+    </message>
+    <message>
+        <source>Active profile · %1</source>
+        <translation>Aktives Profil · %1</translation>
+    </message>
+    <message>
+        <source>Backup of live files · pre-migration</source>
+        <translation>Sicherung der aktuellen Dateien · pre-migration</translation>
+    </message>
+    <message>
+        <source>Previous undo step · %1</source>
+        <translation>Letzter Rückgängig-Schritt · %1</translation>
+    </message>
+    <message>
+        <source>Local edits · %1</source>
+        <translation>Lokale Änderungen · %1</translation>
+    </message>
+    <message>
+        <source>Profiles · %1</source>
+        <translation>Profile · %1</translation>
+    </message>
+    <message>
+        <source>After migration, compare the active profile with your files. Update the profile to keep your edits before switching.</source>
+        <translation>Vergleiche nach der Migration das aktive Profil mit den aktuellen Dateien. Aktualisiere das Profil vor dem Wechsel, um deine Änderungen zu behalten.</translation>
+    </message>
+    <message>
+        <source>Migrate profiles</source>
+        <translation>Profile übernehmen</translation>
+    </message>
+    <message>
         <source>Review export</source>
         <translation>Export prüfen</translation>
     </message>
@@ -529,14 +565,6 @@
         <translation>Bestehende Hyprland-Profile übernehmen…</translation>
     </message>
     <message>
-        <source>Migrate profiles</source>
-        <translation>Profile übernehmen</translation>
-    </message>
-    <message>
-        <source>Import your trusted local collection and record the current session? The original profiles stay in place.</source>
-        <translation>Deine vertrauenswürdige lokale Sammlung importieren und den aktuellen Zustand speichern? Die ursprünglichen Profile bleiben erhalten.</translation>
-    </message>
-    <message>
         <source>Interrupted switch · Recover session…</source>
         <translation>Wechsel unterbrochen · Sitzung wiederherstellen…</translation>
     </message>
@@ -555,6 +583,10 @@
     <message>
         <source>Community</source>
         <translation>Community</translation>
+    </message>
+    <message>
+        <source>Invalid migration preview</source>
+        <translation>Ungültige Migrationsvorschau</translation>
     </message>
     <message>
         <source>Find a profile…</source>

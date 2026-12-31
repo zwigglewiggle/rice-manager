@@ -189,10 +189,19 @@ void Gallery::setup() {
     migrate->hide();
     main->addWidget(migrate);
     connect(migrate, &QPushButton::clicked, this, [this] {
-        if (Dialogs::confirm(this, tr("Migrate profiles"),
-                             tr("Import your trusted local collection and record the current "
-                                "session? The original profiles stay in place.")))
-            mutate({"migrate"});
+        invoke(
+            {"migrate", "--dry-run", "--json"},
+            [this](const QByteArray &output) {
+                const auto review = QJsonDocument::fromJson(output).object();
+                const auto id = str(review, "id");
+                if (id.isEmpty() || !review["dry_run"].toBool() || !review["profiles"].isArray()) {
+                    handleError(tr("Invalid migration preview"));
+                    return;
+                }
+                if (Dialogs::migration(this, review))
+                    mutate({"migrate", "--reviewed", id});
+            },
+            true);
     });
     recover->setText(tr("Interrupted switch · Recover session…"));
     recover->hide();

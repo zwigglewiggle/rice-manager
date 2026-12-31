@@ -192,6 +192,37 @@ QStringList Dialogs::save(QWidget *parent, const Row &catalog) {
     return args;
 }
 
+bool Dialogs::migration(QWidget *parent, const Row &report) {
+    QDialog d(parent);
+    d.setWindowTitle(tr("Review migration"));
+    d.resize(640, 464);
+    auto layout = new QVBoxLayout(&d);
+    layout->addWidget(paragraph(tr("Import your trusted Hyprland collection. Your original "
+                                   "profiles and live files stay in place.")));
+    auto profiles = strings(report["profiles"]);
+    auto dirty = strings(report["dirty"]);
+    auto current = str(report, "current");
+    auto undo = str(report, "undo_backup");
+    QStringList lines;
+    if (!current.isEmpty())
+        lines << tr("Active profile · %1").arg(current)
+              << tr("Backup of live files · pre-migration");
+    if (!undo.isEmpty())
+        lines << tr("Previous undo step · %1").arg(undo);
+    if (!dirty.isEmpty())
+        lines << "" << tr("Local edits · %1").arg(dirty.size()) << dirty;
+    lines << "" << tr("Profiles · %1").arg(profiles.size()) << profiles;
+    auto info = new QPlainTextEdit(lines.join("\n").trimmed());
+    info->setReadOnly(true);
+    layout->addWidget(info, 1);
+    if (!dirty.isEmpty())
+        layout->addWidget(
+            paragraph(tr("After migration, compare the active profile with your files. Update the "
+                         "profile to keep your edits before switching.")));
+    buttons(d, layout, tr("Migrate profiles"));
+    return d.exec() == QDialog::Accepted;
+}
+
 bool Dialogs::review(QWidget *parent, const Row &report, bool exporting) {
     QDialog d(parent);
     d.setWindowTitle(exporting ? tr("Review export") : tr("Review import"));

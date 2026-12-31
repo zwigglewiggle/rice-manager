@@ -147,6 +147,16 @@ impl Store {
         Ok(store)
     }
 
+    // Temporary object store for migration. It shares the live target paths
+    // but has no access to the destination's metadata or lock file.
+    pub fn staging(&self, dir: &tempfile::TempDir) -> Store {
+        Store {
+            root: dir.path().to_owned(),
+            config: self.config.clone(),
+            _lock: None,
+        }
+    }
+
     pub fn manifest(&self, name: &str) -> Result<PathBuf> {
         ensure!(
             !name.is_empty()

@@ -63,7 +63,13 @@ enum Action {
     },
     /// Migrate trusted full Hyprland profiles to the native store once.
     #[command(alias = "import-rice")]
-    Migrate,
+    Migrate {
+        /// Check the entire migration in a temporary directory.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, conflicts_with = "dry_run")]
+        reviewed: Option<String>,
+    },
     /// Compatibility commands for trusted full Hyprland sessions.
     #[command(trailing_var_arg = true, alias = "legacy")]
     Full {
@@ -289,6 +295,7 @@ fn main() -> Result<()> {
     let readonly = matches!(
         action,
         Inspect { .. }
+            | Migrate { dry_run: true, .. }
             | Community
             | Doctor
             | List
@@ -317,7 +324,7 @@ fn main() -> Result<()> {
         }
     };
     match action {
-        Migrate => store.migrate()?,
+        Migrate { dry_run, reviewed } => store.migrate(dry_run, structured, reviewed.as_deref())?,
         Full { args } => match args[0].as_str() {
             "create" | "save" => store.create(
                 hypr::create::Options::try_parse_from(&args)?,

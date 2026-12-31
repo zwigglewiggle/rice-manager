@@ -100,7 +100,27 @@ esac
         String::from_utf8(result.stdout).unwrap()
     };
     assert!(cli(&["list"], true).is_empty());
-    let migration = cli(&["import-rice"], true);
+    let native = home.join(".local/share/rice-manager");
+    let preview: serde_json::Value =
+        serde_json::from_str(&cli(&["migrate", "--dry-run", "--json"], true)).unwrap();
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["current"], "Example");
+    assert_eq!(preview["profiles"], serde_json::json!(["Example"]));
+    assert_eq!(preview["dirty"], serde_json::json!(["hypr/hyprlock.conf"]));
+    assert!(!native.exists(), "a preview must leave no store behind");
+    let id = preview["id"].as_str().unwrap();
+    fs::write(&lock, "edit after preview").unwrap();
+    cli(&["migrate", "--reviewed", id], false);
+    assert_eq!(fs::read(&lock).unwrap(), b"edit after preview");
+    assert!(!native.join("migration.json").exists());
+    assert!(
+        fs::read_dir(native.join("objects"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    fs::write(&lock, "old").unwrap();
+    let migration = cli(&["import-rice", "--reviewed", id], true);
     assert!(migration.contains("hypr/hyprlock.conf") && migration.contains("pre-migration"));
     assert_eq!(cli(&["list"], true), "Example\n");
     let after_import: serde_json::Value =

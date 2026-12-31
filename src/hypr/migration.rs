@@ -229,15 +229,16 @@ impl Store {
         self.refresh_assets(p)
     }
 
-    pub fn migrate(&self) -> Result<()> {
+    pub fn migrate(&self, dry_run: bool, as_json: bool, reviewed: Option<&str>) -> Result<()> {
         self.idle()?;
         ensure!(
             !self.root.join("migration.json").exists(),
             "Already migrated"
         );
+        let previous = self.state()?;
         ensure!(
-            self.state()?.active.name.is_none() && self.state()?.undo.is_none(),
-            "Reset and preserve the existing profile history before migration"
+            previous.active.name.is_none() && previous.active.originals.is_empty(),
+            "Run rice-manager reset in the active session before migration"
         );
         let base = source()?;
         let mut root = base.clone();
@@ -262,6 +263,8 @@ impl Store {
         } else {
             None
         };
+        let tmp = tempfile::tempdir()?;
+        let stage = self.staging(&tmp);
         let current_file = root.join("current.json");
         let current_name = current_file
             .is_file()
@@ -271,6 +274,22 @@ impl Store {
         let mut dirty = vec![];
         let mut profiles = BTreeMap::new();
         let mut batch = Batch::default();
+        let mut undo_backup = None;
+        if current_name.is_some()
+            && let Some(undo) = previous.undo
+        {
+            let id = "pre-migration-undo";
+            ensure!(
+                !self
+                    .root
+                    .join("backups/pre-migration-undo.json")
+                    .try_exists()?,
+                "Backup name in use: {id}"
+            );
+            self.verify_files(&undo.files, undo.target.full())?;
+            batch.set("backups/pre-migration-undo.json", &undo)?;
+            undo_backup = Some(id);
+        }
         for entry in fs::read_dir(root.join("profiles"))? {
             let entry = entry?;
             ensure!(
@@ -289,7 +308,7 @@ impl Store {
             if let Some(pin) = pins.get(&name) {
                 ensure!(*pin == hash, "Snapshot differs from prior import: {name}");
             }
-            let (mut profile, original) = self.convert_with_source(&entry.path(), &name)?;
+            let (mut profile, original) = stage.convert_with_source(&entry.path(), &name)?;
             if current_name.as_ref() == Some(&name) {
                 current_source = original;
             }
@@ -301,7 +320,7 @@ impl Store {
                 .join("previews")
                 .join(format!("{}.png", digest(name.as_bytes())));
             if preview.is_file() && !preview.is_symlink() {
-                profile.preview = Some(self.put(&fs::read(preview)?)?);
+                profile.preview = Some(stage.put(&fs::read(preview)?)?);
             }
             batch.set(&format!("profiles/{name}.json"), &profile)?;
             profiles.insert(name, profile);
@@ -321,7 +340,7 @@ impl Store {
             plan.validate()?;
             batch.set("schedule.json", &plan)?;
         }
-        if let Some(name) = current_name {
+        if let Some(name) = current_name.clone() {
             let current = profiles.get(&name).context("Unknown current profile")?;
             let mut keys: Snapshot = Snapshot::new();
             for p in profiles.values() {
@@ -334,7 +353,10 @@ impl Store {
                     keys.insert(k, None);
                 }
             }
-            let originals = self.sample(&keys, true, true)?;
+            for key in keys.keys() {
+                self.location(key, false, true)?;
+            }
+            let originals = stage.sample(&keys, true, true)?;
             let mut expected = originals.clone();
             for (key, value) in &mut expected {
                 if managed(current, key) {
@@ -376,7 +398,7 @@ impl Store {
             if dir.is_dir() {
                 let old = session::info(&dir)?.name;
                 verify(&dir, &old)?;
-                let p = self.convert(&dir, &old)?;
+                let p = stage.convert(&dir, &old)?;
                 let mut files = state.active.originals.clone();
                 for (k, b) in p.files {
                     files.insert(k, Some(b));
@@ -398,19 +420,76 @@ impl Store {
             "migration.json",
             &json!({"version":2,"profiles":profiles.keys().collect::<Vec<_>>()}),
         )?;
-        self.commit(batch)?;
-        self.publish_vim(&self.state()?.active)?;
-        println!(
-            "Migrated {} profiles. The legacy collection is unchanged.",
-            profiles.len()
+        let data = serde_json::to_value(&batch)?;
+        let id = digest(&serde_json::to_vec(&data)?);
+        ensure!(
+            reviewed.is_none_or(|value| value == id),
+            "The migration inputs have changed. Preview the migration again."
         );
+        // Do not publish even an orphaned object until every input and the
+        // review ID have passed. Skip temporary pre-normalization objects.
+        let mut referenced = std::collections::BTreeSet::new();
+        crate::transaction::references(&data, &mut referenced);
+        for entry in fs::read_dir(stage.root.join("objects"))? {
+            let hash = entry?
+                .file_name()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("Invalid staged object"))?;
+            if !referenced.contains(&hash) {
+                continue;
+            }
+            if dry_run {
+                if self.root.join("objects").join(&hash).try_exists()? {
+                    self.bytes(&hash)?;
+                }
+            } else {
+                self.put(&stage.bytes(&hash)?)?;
+            }
+        }
+        if !dry_run {
+            self.commit(batch)?;
+            self.publish_vim(&self.state()?.active)?;
+        }
+        if as_json {
+            println!(
+                "{}",
+                json!({"dry_run":dry_run, "id":id, "current":current_name,
+                "profiles":profiles.keys().collect::<Vec<_>>(), "dirty":dirty,
+                "pre_migration_backup":current_name.is_some(), "undo_backup":undo_backup})
+            );
+            return Ok(());
+        }
+        if dry_run {
+            println!(
+                "Migration preview. {} profiles. No changes written.",
+                profiles.len()
+            );
+            for name in profiles.keys() {
+                println!("  {name}");
+            }
+            if let Some(name) = &current_name {
+                println!("Current profile: {name}. Migration will create a pre-migration backup.");
+            }
+        } else {
+            println!(
+                "Migrated {} profiles. The legacy collection is unchanged.",
+                profiles.len()
+            );
+        }
+        if let Some(name) = undo_backup {
+            println!("Backup for the previous undo step: {name}");
+        }
         if !dirty.is_empty() {
-            println!("Local changes in the active profile (preserved in pre-migration):");
+            if dry_run {
+                println!("Local changes that will block a switch affecting these files:");
+            } else {
+                println!("Local changes in the active profile (preserved in pre-migration):");
+            }
             for key in dirty {
                 println!("  {key}");
             }
             println!(
-                "Review rice-manager diff and run rice-manager update to keep these edits before switching."
+                "After migration, review rice-manager diff and run rice-manager update to keep these edits before switching."
             );
         }
         Ok(())
