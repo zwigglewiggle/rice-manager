@@ -20,7 +20,7 @@ done
 "$app" schedule --day Day --night Night --day-at 06:35 --night-at 22:10
 cd "$XDG_CONFIG_HOME/systemd/user"
 grep -q 'config with %%percent' rice-day-night.service
-systemd-analyze verify --man=no "$PWD/rice-day-night.timer" "$PWD/rice-day-night.service"
+systemd-analyze --user verify --generators=no --man=no "$PWD/rice-day-night.timer" "$PWD/rice-day-night.service"
 "$app" schedule-off
 test ! -e rice-day-night.service && test ! -e rice-day-night.timer
 echo "systemd verified the timer and service."

@@ -63,9 +63,9 @@ jobs:
             cd ~/project
             mkdir -p build/installed
             bsdtar -xf packaging/arch/rice-manager-[0-9]*.pkg.tar.zst -C build/installed
-            timeout 60 bash tests/systemd-units.sh build/installed/usr/bin/rice-manager
-            timeout 120 bash tests/hypr-validate.sh build/installed/usr/bin/rice-manager
             result=0
+            timeout 60 bash tests/systemd-units.sh build/installed/usr/bin/rice-manager || result=1
+            timeout 120 bash tests/hypr-validate.sh build/installed/usr/bin/rice-manager || result=1
             for wm in qtile bspwm awesome niri; do
               echo "Testing $wm"
               timeout 90 dbus-run-session bash tests/arch-desktop.sh build/installed/usr/bin/rice-manager "$wm" || result=1
