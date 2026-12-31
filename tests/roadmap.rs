@@ -461,3 +461,6 @@ fn validate_niri_candidate_before_writing() {
 
 #[path = "cases/review.rs"]
 mod review;
+
+#[path = "cases/overlays.rs"]
+mod overlays;

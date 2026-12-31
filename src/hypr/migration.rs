@@ -352,16 +352,19 @@ impl Store {
                 originals: originals.clone(),
                 effects: current.effects.clone(),
                 base: current.effects.clone(),
+                underlay: None,
             };
-            let backup = Change {
+            let mut backup = Change {
                 target: active.clone(),
                 files: originals,
                 reload: Desktop::Hyprland,
+                local_edits: Snapshot::new(),
             };
             ensure!(
                 !self.root.join("backups/pre-migration.json").exists(),
                 "Backup name in use: pre-migration"
             );
+            backup.record_edits(&expected);
             batch.set("backups/pre-migration.json", &backup)?;
             let mut state = State {
                 active,
@@ -384,6 +387,7 @@ impl Store {
                     target,
                     files,
                     reload: Desktop::Hyprland,
+                    local_edits: Snapshot::new(),
                 });
             }
             batch.set("state.json", &state)?;
@@ -435,6 +439,7 @@ impl Store {
             },
             files: self.sample(&files, true, true)?,
             reload: Desktop::Hyprland,
+            local_edits: Snapshot::new(),
         })?;
         for (k, b) in files {
             self.restore(&k, b.as_ref(), true)?;

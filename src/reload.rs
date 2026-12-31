@@ -41,11 +41,36 @@ pub struct Effects {
     pub apps: Vec<App>,
     pub wallpaper: Option<String>,
     pub backend: Backend,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inherited_wallpaper: bool,
     pub palette: Vec<String>,
     pub vim: Option<String>,
 }
 
 impl Effects {
+    // Layer file and colour changes over the current session. A preview image
+    // without an active backend must not stop a running wallpaper service.
+    pub fn over(&self, base: &Effects) -> Effects {
+        let mut merged = base.clone();
+        merged.inherited_wallpaper = self.backend == Backend::None && base.backend != Backend::None;
+        if self.backend != Backend::None {
+            merged.backend = self.backend;
+            merged.wallpaper = self.wallpaper.clone();
+        }
+        if !self.palette.is_empty() {
+            merged.palette = self.palette.clone();
+        }
+        if self.vim.is_some() {
+            merged.vim = self.vim.clone();
+        }
+        for app in &self.apps {
+            if !merged.apps.contains(app) {
+                merged.apps.push(*app);
+            }
+        }
+        merged
+    }
+
     pub fn assets(&self) -> impl Iterator<Item = &String> {
         self.wallpaper.iter().chain(self.vim.iter())
     }
@@ -187,6 +212,12 @@ impl Store {
     }
 
     fn set_wallpaper(&self, old: &Effects, next: &Effects) -> Result<()> {
+        if (old.inherited_wallpaper || next.inherited_wallpaper)
+            && old.backend == next.backend
+            && old.wallpaper == next.wallpaper
+        {
+            return Ok(());
+        }
         let pin = self.root.join("swaybg.json");
         // A transient unit may survive a failed stop or a files-only recovery.
         // Keep its object reachable and retry until systemd confirms it is gone.

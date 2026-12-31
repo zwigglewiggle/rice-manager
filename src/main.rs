@@ -35,6 +35,9 @@ enum Action {
         name: String,
         #[arg(long)]
         wm: Option<Desktop>,
+        /// Apply over the active desktop. Defaults to a portable, generic profile.
+        #[arg(long)]
+        overlay: bool,
         #[arg(long = "require")]
         requires: Vec<String>,
         #[arg(long = "exclude")]
@@ -111,13 +114,15 @@ enum Action {
         name: String,
     },
     /// Show affected files and local changes without changing the session.
-    #[command(group=clap::ArgGroup::new("target").required(true).args(["name","undo","reset","restore"]))]
+    #[command(group=clap::ArgGroup::new("target").required(true).args(["name","undo","reset","restore","clear_overlay"]))]
     Plan {
         name: Option<String>,
         #[arg(long)]
         undo: bool,
         #[arg(long)]
         reset: bool,
+        #[arg(long)]
+        clear_overlay: bool,
         #[arg(long)]
         restore: Option<String>,
     },
@@ -130,6 +135,13 @@ enum Action {
         reviewed: Option<String>,
     },
     Undo {
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        reviewed: Option<String>,
+    },
+    /// Remove the active overlay and keep its underlying desktop.
+    ClearOverlay {
         #[arg(long)]
         force: bool,
         #[arg(long)]
@@ -414,6 +426,7 @@ fn main() -> Result<()> {
         Save {
             name,
             wm,
+            overlay,
             files,
             preview,
             requires,
@@ -426,7 +439,15 @@ fn main() -> Result<()> {
             capture,
             vim,
         } => {
-            let mut p = Profile::new(wm.unwrap_or_else(Desktop::detect), files);
+            let wm = wm.unwrap_or_else(|| {
+                if overlay {
+                    Desktop::Generic
+                } else {
+                    Desktop::detect()
+                }
+            });
+            let mut p = Profile::new(wm, files);
+            p.overlay = overlay;
             p.excludes = excludes;
             p.requires = requires;
             let load = |path: Option<PathBuf>| path.map(|f| store.put(&fs::read(f)?)).transpose();
@@ -455,10 +476,13 @@ fn main() -> Result<()> {
             name,
             undo,
             reset,
+            clear_overlay,
             restore,
         } => {
             let switch = if undo {
                 Switch::Undo
+            } else if clear_overlay {
+                Switch::ClearOverlay
             } else if reset {
                 Switch::Reset
             } else if let Some(id) = restore {
@@ -496,6 +520,13 @@ fn main() -> Result<()> {
         Undo { force, reviewed } => {
             store.apply_reviewed(Switch::Undo, false, force, false, reviewed.as_deref())?
         }
+        ClearOverlay { force, reviewed } => store.apply_reviewed(
+            Switch::ClearOverlay,
+            false,
+            force,
+            false,
+            reviewed.as_deref(),
+        )?,
         Reset { force, reviewed } => {
             store.apply_reviewed(Switch::Reset, false, force, false, reviewed.as_deref())?
         }

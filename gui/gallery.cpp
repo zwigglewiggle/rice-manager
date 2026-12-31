@@ -71,7 +71,11 @@ void Gallery::invoke(const QStringList &args, Done onSuccess, bool readOnly) {
 }
 
 void Gallery::mutate(const QStringList &args, const QString &target) {
-    invoke(args, [this, target](const QByteArray &) {
+    invoke(args, [this, target, operation = args.value(0)](const QByteArray &output) {
+        if (operation == "migrate" || operation == "recover")
+            Dialogs::report(this,
+                            operation == "migrate" ? tr("Migration report") : tr("Recovery report"),
+                            QString::fromUtf8(output));
         switchTab(false);
         query->clear();
         filter->setChecked(false);
@@ -96,7 +100,9 @@ void Gallery::load(const QString &target) {
                 return;
             }
             active = str(catalog, "current");
-            undo->setEnabled(catalog["undo"].toBool());
+            undo->setEnabled(catalog["undo"].toBool() && !catalog["pending"].toBool());
+            saveFull->setVisible(str(catalog, "detected") == "hyprland");
+            clearOverlay->setEnabled(catalog["overlay"].toBool() && !catalog["pending"].toBool());
             recover->setVisible(catalog["pending"].toBool());
             migrate->setVisible(catalog["migration_available"].toBool());
             auto showItems = [this, target](const QJsonArray &items) {
@@ -128,7 +134,8 @@ void Gallery::rebuild(const QString &target) {
         const auto n = str(r, "name");
         if (local->isChecked() && filter->isChecked() && !r["fav"].toBool())
             continue;
-        if (!(n + " " + str(r, "detail") + " " + str(r, "wm"))
+        auto kind = r["overlay"].toBool() ? tr("Overlay") : QString();
+        if (!(n + " " + str(r, "detail") + " " + str(r, "wm") + " " + kind)
                  .contains(query->text().trimmed(), Qt::CaseInsensitive))
             continue;
         if (n == target)
@@ -139,7 +146,7 @@ void Gallery::rebuild(const QString &target) {
         auto it = new QListWidgetItem(icon, n + (r["fav"].toBool() ? "  ★" : ""), list);
         it->setSizeHint({215, height() < 510 ? 50 : 62});
         it->setData(Qt::UserRole, r);
-        it->setToolTip(n + "  ·  " + str(r, "detail"));
+        it->setToolTip(n + "  ·  " + (kind.isEmpty() ? str(r, "detail") : kind));
         if (local->isChecked() && n == active)
             it->setForeground(QColor("#a3e6c6"));
     }
@@ -176,9 +183,15 @@ void Gallery::updateView() {
     title->setToolTip(name);
     auto missing = strings(r["missing"]);
     apply->setEnabled(community || (missing.isEmpty() && !catalog["pending"].toBool()));
-    apply->setText(community        ? tr("Review and import…")
-                   : name == active ? tr("Reapply")
-                                    : tr("Apply profile"));
+    QString caption = tr("Apply profile");
+    if (community)
+        caption = tr("Review and import…");
+    else if (name == active)
+        caption = tr("Reapply");
+    else if (r["overlay"].toBool())
+        caption = catalog["overlay"].toBool() ? tr("Replace overlay") : tr("Apply overlay");
+    apply->setText(caption);
+    apply->setAccessibleName(caption);
     bool simple = wall->isChecked() && !wall->isHidden();
     bool imageOnly = simple && str(r, "photo").isEmpty();
     if (simple)
@@ -190,6 +203,8 @@ void Gallery::updateView() {
             ? tr("Community  ·  %1 files  ·  %2").arg(r["files"].toArray().size()).arg(str(r, "wm"))
             : str(r, "detail");
     info.replace("files only", tr("files only"));
+    if (r["overlay"].toBool())
+        info = tr("Overlay") + "  ·  " + info;
     detail->setText(info);
     detail->setToolTip(info);
     QString label = r["palette"].toArray().isEmpty() ? tr("Simulation with sample colors")
@@ -224,6 +239,11 @@ void Gallery::updateView() {
 
 void Gallery::fitLabels() {
     auto display = active.isEmpty() ? tr("No active profile") : tr("Active  ·  %1").arg(active);
+    if (catalog["overlay"].toBool()) {
+        const auto base = str(catalog, "base_profile");
+        display = base.isEmpty() ? tr("Overlay  ·  %1").arg(active)
+                                 : tr("Active  ·  %1 + %2").arg(base, active);
+    }
     status->setVisible(width() >= 820);
     status->setToolTip(display);
     if (!busy)

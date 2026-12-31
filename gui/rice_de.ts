@@ -16,6 +16,14 @@
         <translation>Profilname</translation>
     </message>
     <message>
+        <source>Save as an overlay and keep the underlying desktop</source>
+        <translation>Als Overlay speichern und das Basisprofil behalten</translation>
+    </message>
+    <message>
+        <source>An overlay replaces the previous overlay. Remove it to restore the files underneath.</source>
+        <translation>Dieses Overlay ersetzt das bisherige. Wenn du es entfernst, werden die ursprünglichen Dateien wiederhergestellt.</translation>
+    </message>
+    <message>
         <source>Configuration</source>
         <translation>Konfiguration</translation>
     </message>
@@ -112,8 +120,12 @@
         <translation>Entferne vor der Weitergabe private Pfade, Zugangsdaten und Bildschirmfotos.</translation>
     </message>
     <message>
-        <source>Import only saves the profile. Configurations can execute code when loaded. Check the original files, including truncated or binary content.</source>
-        <translation>Der Import speichert das Profil. Beim Laden können Konfigurationen Code ausführen. Prüfe auch die Originaldateien, insbesondere gekürzte und binäre Inhalte.</translation>
+        <source>Import only saves the profile. Configurations can execute code when loaded. Review every file, including those without warnings and any truncated or binary content.</source>
+        <translation>Der Import speichert nur das Profil. Beim Laden können Konfigurationen Code ausführen. Prüfe jede Datei, auch solche ohne Warnung, gekürzte Inhalte und Binärdateien.</translation>
+    </message>
+    <message>
+        <source>Overlay · Keeps your base profile and replaces any previous overlay.</source>
+        <translation>Overlay · Behält dein Basisprofil und ersetzt ein vorhandenes Overlay.</translation>
     </message>
     <message>
         <source>Required programs: %1</source>
@@ -152,6 +164,18 @@
     <message>
         <source>Only apply profiles you trust. Desktop configurations can run programs.</source>
         <translation>Verwende nur vertrauenswürdige Profile. Desktop-Konfigurationen können Programme starten.</translation>
+    </message>
+    <message>
+        <source>Apply overlay to the current files.</source>
+        <translation>Overlay auf die aktuellen Dateien anwenden.</translation>
+    </message>
+    <message>
+        <source>Apply overlay over %1.</source>
+        <translation>Overlay auf %1 anwenden.</translation>
+    </message>
+    <message>
+        <source>Remove the overlay and restore the files underneath.</source>
+        <translation>Overlay entfernen und die darunterliegenden Dateien wiederherstellen.</translation>
     </message>
     <message>
         <source>Session: %1 · %2</source>
@@ -269,6 +293,26 @@
         <translation>Profil anwenden</translation>
     </message>
     <message>
+        <source>Migration report</source>
+        <translation>Migrationsbericht</translation>
+    </message>
+    <message>
+        <source>Recovery report</source>
+        <translation>Wiederherstellungsbericht</translation>
+    </message>
+    <message>
+        <source>Overlay</source>
+        <translation>Overlay</translation>
+    </message>
+    <message>
+        <source>Replace overlay</source>
+        <translation>Overlay ersetzen</translation>
+    </message>
+    <message>
+        <source>Apply overlay</source>
+        <translation>Overlay anwenden</translation>
+    </message>
+    <message>
         <source>Community  ·  %1 files  ·  %2</source>
         <translation>Community  ·  %1 Dateien  ·  %2</translation>
     </message>
@@ -291,6 +335,14 @@
     <message>
         <source>Missing: %1</source>
         <translation>Fehlt: %1</translation>
+    </message>
+    <message>
+        <source>Overlay  ·  %1</source>
+        <translation>Overlay  ·  %1</translation>
+    </message>
+    <message>
+        <source>Active  ·  %1 + %2</source>
+        <translation>Aktiv  ·  %1 + %2</translation>
     </message>
     <message>
         <source>Invalid plan</source>
@@ -447,6 +499,10 @@
     <message>
         <source>Restore backup</source>
         <translation>Sicherung wiederherstellen</translation>
+    </message>
+    <message>
+        <source>Remove overlay…</source>
+        <translation>Overlay entfernen…</translation>
     </message>
     <message>
         <source>Reset session…</source>

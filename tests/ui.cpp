@@ -1,3 +1,4 @@
+#include "dialogs.hpp"
 #include "gallery.hpp"
 #include <QtTest>
 
@@ -10,6 +11,30 @@ class UiTest : public QObject {
         return f.readAll().trimmed();
     }
   private slots:
+    void createOverlay() {
+        QTimer::singleShot(0, [] {
+            auto modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!modal)
+                return;
+            auto overlay = modal->findChild<QCheckBox *>("overlay");
+            auto name = modal->findChild<QLineEdit *>("profileName");
+            auto files = modal->findChild<QListWidget *>();
+            if (!overlay || !files || !name) {
+                modal->reject();
+                return;
+            }
+            name->setText("Custom");
+            files->addItem("kitty");
+            overlay->click();
+            modal->accept();
+        });
+        auto args =
+            Dialogs::save(nullptr, {{"desktops", QJsonArray{"generic", "i3"}}, {"detected", "i3"}});
+        QVERIFY(args.contains("--overlay"));
+        QCOMPARE(args.value(args.indexOf("--wm") + 1), "generic");
+        QCOMPARE(args.last(), "kitty");
+    }
+
     void browseAndSwitch() {
         Gallery w("Dark");
         QSignalSpy ready(&w, &Gallery::loaded);
@@ -22,7 +47,7 @@ class UiTest : public QObject {
         auto filter = w.findChild<QPushButton *>("favoritesOnly");
         auto undo = w.findChild<QPushButton *>("undo");
         QVERIFY(list && query && star && filter && undo);
-        QCOMPARE(list->count(), 2);
+        QCOMPARE(list->count(), 3);
         QCOMPARE(theme(), "Light");
         query->setText("dark");
         QCOMPARE(list->count(), 1);
@@ -70,6 +95,34 @@ class UiTest : public QObject {
         QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 4, 6000);
         QCOMPARE(confirmed, 2);
         QCOMPARE(theme(), "Light");
+        auto clear = w.findChild<QAction *>("clearOverlay");
+        QVERIFY(clear && !clear->isEnabled());
+        auto readAccent = [] {
+            QFile f(qEnvironmentVariable("XDG_CONFIG_HOME") + "/accent");
+            if (!f.open(QIODevice::ReadOnly))
+                return QByteArray();
+            return f.readAll().trimmed();
+        };
+        query->setText("Tint");
+        QCOMPARE(list->count(), 1);
+        QCOMPARE(list->currentItem()->text(), "Tint");
+        w.activateWindow();
+        list->setFocus();
+        QTRY_VERIFY_WITH_TIMEOUT(list->hasFocus(), 1500);
+        QTest::keyClick(list, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 5, 6000);
+        QVERIFY(clear->isEnabled());
+        QCOMPARE(theme(), "Light");
+        QCOMPARE(readAccent(), "mint");
+        auto status = w.findChild<QLabel *>("status");
+        QVERIFY(status && status->toolTip().contains("Light") &&
+                status->toolTip().contains("Tint"));
+        clear->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 6, 6000);
+        QCOMPARE(confirmed, 4);
+        QCOMPARE(theme(), "Light");
+        QCOMPARE(readAccent(), "blue");
+        QVERIFY(!clear->isEnabled());
         timer.stop();
 
         for (auto *button : w.findChildren<QPushButton *>()) {
@@ -78,7 +131,7 @@ class UiTest : public QObject {
                 break;
             }
         }
-        QTRY_COMPARE(ready.count(), 5);
+        QTRY_COMPARE(ready.count(), 7);
         QVERIFY(list->count() >= 3);
         QCOMPARE(theme(), "Light");
     }

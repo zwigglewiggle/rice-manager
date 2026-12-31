@@ -196,6 +196,10 @@ impl Store {
         let mut state = self.state()?;
         let active = state.active.name.as_deref() == Some(name);
         ensure!(
+            state.active.base_name() != Some(name),
+            "Clear the overlay before updating the base profile"
+        );
+        ensure!(
             p.effects.stack.is_none() || active,
             "Update a full profile only while it is active"
         );
@@ -208,6 +212,19 @@ impl Store {
                     .originals
                     .entry(key.clone())
                     .or_insert_with(|| Some(b.clone()));
+                if let Some(layer) = &mut state.active.underlay {
+                    layer.covered.entry(key.clone()).or_insert_with(|| {
+                        if layer.profile.originals.contains_key(key) {
+                            state
+                                .expected
+                                .get(key)
+                                .cloned()
+                                .unwrap_or_else(|| Some(b.clone()))
+                        } else {
+                            Some(b.clone())
+                        }
+                    });
+                }
                 state.expected.insert(key.clone(), Some(b.clone()));
             }
             for key in p.files.keys().filter(|k| !files.contains_key(*k)) {
@@ -219,7 +236,11 @@ impl Store {
             self.refresh_hypr(&mut p)?;
         }
         if active {
-            state.active.effects = p.effects.clone();
+            state.active.effects = if let Some(layer) = &state.active.underlay {
+                p.effects.over(&layer.profile.effects)
+            } else {
+                p.effects.clone()
+            };
         }
         let mut batch = Batch::default();
         batch.set(&format!("profiles/{name}.json"), &p)?;
@@ -290,7 +311,7 @@ impl Store {
 
     pub fn describe(&self, name: &str, p: &Profile, fav: bool) -> Result<Value> {
         let object = |h: &String| self.root.join("objects").join(h);
-        let mut row = json!({"name":name,"fav":fav,"wm":p.wm,"detail":format!("{:?} · {}",p.wm,p.wm.description()),
+        let mut row = json!({"name":name,"fav":fav,"wm":p.wm,"overlay":p.overlay,"detail":format!("{:?} · {}",p.wm,p.wm.description()),
             "photo":p.preview.as_ref().map(object),"wall":p.effects.wallpaper.as_ref().map(object),
             "palette":p.effects.palette,"missing":p.missing(),"pos":"top","gap":10,"radius":8,"border":2,
             "source":p.source,"imported":p.effects.stack.is_some(),"files":p.files.keys().filter(|k|!k.starts_with("@home/")).collect::<Vec<_>>()});
@@ -313,6 +334,7 @@ impl Profile {
     pub fn new(wm: Desktop, sources: Vec<String>) -> Self {
         Self {
             version: 2,
+            overlay: false,
             files: BTreeMap::new(),
             sources,
             wm,

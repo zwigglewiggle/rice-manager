@@ -1,4 +1,5 @@
 //! One journal for file profiles and trusted desktop sessions.
+mod overlay;
 use crate::{
     desktop::Desktop,
     hypr,
@@ -6,6 +7,7 @@ use crate::{
     store::{Blob, Store, read, write},
 };
 use anyhow::{Context, Result, ensure};
+use overlay::Underlay;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -26,6 +28,8 @@ pub struct Active {
     pub effects: Effects,
     #[serde(default)]
     pub base: Effects,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underlay: Option<Box<Underlay>>,
 }
 
 impl Active {
@@ -36,7 +40,7 @@ impl Active {
             self.session_wm
         }
     }
-    fn full(&self) -> bool {
+    pub fn full(&self) -> bool {
         self.effects.stack.is_some() || self.base.stack.is_some()
     }
 }
@@ -46,9 +50,23 @@ pub struct Change {
     pub target: Active,
     pub files: Snapshot,
     pub reload: Desktop,
+    // Preserve the difference between restored local edits and saved values.
+    #[serde(default, skip_serializing_if = "Snapshot::is_empty")]
+    pub local_edits: Snapshot,
 }
 
 impl Change {
+    pub fn record_edits(&mut self, expected: &Snapshot) {
+        for (key, value) in &self.files {
+            if self.target.originals.contains_key(key)
+                && let Some(reference) = expected.get(key)
+                && value != reference
+            {
+                self.local_edits.insert(key.clone(), reference.clone());
+            }
+        }
+    }
+
     pub fn session_change(&self) -> bool {
         self.reload == Desktop::Hyprland && self.files.contains_key("hypr/hyprland.lua")
     }
@@ -74,6 +92,7 @@ struct Pending {
 pub enum Switch {
     Profile(String),
     Reset,
+    ClearOverlay,
     Undo,
     Restore(String),
 }
@@ -87,6 +106,7 @@ impl Store {
         let mut state: State = read(&path)?;
         // v1 did not distinguish profile type from session ownership.
         if state.active.name.is_some()
+            && state.expected.is_empty()
             && state.active.session() == Desktop::Generic
             && let Some(last) = &state.undo
         {
@@ -221,7 +241,9 @@ impl Store {
     fn prepare(&self, state: &State, switch: Switch) -> Result<Change> {
         let active = &state.active;
         let session = active.session();
+        let restore_binding = matches!(switch, Switch::ClearOverlay | Switch::Undo);
         let mut next = match switch {
+            Switch::ClearOverlay => active.clear_overlay().context("No active overlay")?,
             Switch::Reset => {
                 ensure!(
                     active.name.is_some() || !active.originals.is_empty(),
@@ -234,6 +256,7 @@ impl Store {
                         ..Active::default()
                     },
                     files: active.originals.clone(),
+                    local_edits: Snapshot::new(),
                     reload: session,
                 }
             }
@@ -241,41 +264,47 @@ impl Store {
                 let profile = self.load(&name, true)?;
                 let wm = profile.wm;
                 let reload = if wm == Desktop::Generic { session } else { wm };
-                let mut files = active.originals.clone();
-                let mut originals = Snapshot::new();
-                let mut effects = profile.effects.clone();
-                if effects.stack.is_none() && reload == Desktop::Hyprland {
-                    effects.stack = active.base.stack.clone();
-                }
-                let mut incoming: Snapshot = profile
-                    .files
-                    .iter()
-                    .map(|(k, b)| (k.clone(), Some(b.clone())))
-                    .collect();
-                // Only trusted full snapshots mirror entire managed subtrees.
-                if profile.effects.stack.is_some() {
-                    for key in self.expand(&profile)? {
-                        incoming.entry(key).or_insert(None);
+                if profile.overlay {
+                    active.overlay(name, profile, reload)
+                } else {
+                    let mut files = active.originals.clone();
+                    let mut originals = Snapshot::new();
+                    let mut effects = profile.effects.clone();
+                    if effects.stack.is_none() && reload == Desktop::Hyprland {
+                        effects.stack = active.base.stack.clone();
                     }
-                    for key in hypr::absent_files(&profile) {
-                        incoming.entry(key).or_insert(None);
+                    let mut incoming: Snapshot = profile
+                        .files
+                        .iter()
+                        .map(|(k, b)| (k.clone(), Some(b.clone())))
+                        .collect();
+                    // Only trusted full snapshots mirror entire managed subtrees.
+                    if profile.effects.stack.is_some() {
+                        for key in self.expand(&profile)? {
+                            incoming.entry(key).or_insert(None);
+                        }
+                        for key in hypr::absent_files(&profile) {
+                            incoming.entry(key).or_insert(None);
+                        }
                     }
-                }
-                for (key, b) in incoming {
-                    originals.insert(key.clone(), None);
-                    files.insert(key, b);
-                }
-                Change {
-                    target: Active {
-                        name: Some(name),
-                        wm,
-                        session_wm: reload,
-                        originals,
-                        effects,
-                        base: active.base.clone(),
-                    },
-                    files,
-                    reload,
+                    for (key, b) in incoming {
+                        originals.insert(key.clone(), None);
+                        files.insert(key, b);
+                    }
+                    Change {
+                        target: Active {
+                            name: Some(name),
+                            wm,
+                            session_wm: reload,
+                            originals,
+                            effects,
+                            base: active.base.clone(),
+                            underlay: None,
+                        },
+                        files,
+                        local_edits: Snapshot::new(),
+                        reload,
+                    }
                 }
             }
             Switch::Undo => state.undo.clone().context("Nothing to undo")?,
@@ -295,7 +324,10 @@ impl Store {
             session == Desktop::Generic || session == next.reload,
             "Run rice-manager reset in the previous session first"
         );
-        if next.target.name.is_some() && next.target.session() == Desktop::Generic {
+        if !restore_binding
+            && next.target.name.is_some()
+            && next.target.session() == Desktop::Generic
+        {
             next.target.session_wm = next.reload;
         }
         for hash in next.target.effects.assets() {
@@ -357,12 +389,19 @@ impl Store {
             "Files or profile changed since review. Open the plan again."
         );
         let report = json!({"id":id,"name":next.target.name,"reload":next.reload,"mode":next.reload.description(),
-            "missing":missing,"dirty":dirty,"files":rows,"full":next.target.effects.stack.is_some(),
+            "missing":missing,"dirty":dirty,"files":rows,"full":next.session_change() && next.target.effects.stack.is_some(),
+            "overlay":next.target.underlay.is_some(),"base_profile":next.target.base_name(),
             "apps":next.target.effects.apps,"wallpaper":next.target.effects.backend});
         if plan {
             if json_output {
                 println!("{report}");
             } else {
+                if next.target.underlay.is_some() {
+                    println!(
+                        "Overlay on {}",
+                        next.target.base_name().unwrap_or("the current files")
+                    );
+                }
                 for row in &rows {
                     println!(
                         "{} {}{}",
@@ -396,15 +435,15 @@ impl Store {
             "Files changed during preflight. Review the plan again."
         );
         if profile_switch {
-            for (key, original) in &mut next.target.originals {
-                *original = active.originals.get(key).unwrap_or(&before[key]).clone();
-            }
+            next.target.adopt(active, &before, &expected);
         }
-        let rollback = Change {
+        let mut rollback = Change {
             target: active.clone(),
             files: before,
             reload: next.reload,
+            local_edits: Snapshot::new(),
         };
+        rollback.record_edits(&expected);
         if force || restore {
             self.rescue(&rollback)?;
         }
@@ -420,10 +459,18 @@ impl Store {
             })?;
             return Err(error.context("Switch rolled back"));
         }
+        // A partial switch must retain dirty tracking on untouched base files.
+        let mut after = next.files;
+        after.extend(next.local_edits);
+        for (key, value) in expected {
+            if next.target.originals.contains_key(&key) {
+                after.entry(key).or_insert(value);
+            }
+        }
         let state = State {
             active: next.target,
             undo: Some(pending.rollback),
-            expected: next.files,
+            expected: after,
         };
         self.finish(&state)
     }

@@ -1,6 +1,7 @@
 version = 1
 name = "Tidal Glass"
 wm = "generic"
+overlay = true
 requires = []
 palette = ["#112339", "#e4f2ff", "#7ce7d9", "#ffe9b8", "#559adb", "#ff8691"]
 

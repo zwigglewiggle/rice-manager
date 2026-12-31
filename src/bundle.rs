@@ -21,6 +21,8 @@ struct Manifest {
     version: u32,
     name: String,
     wm: Desktop,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    overlay: bool,
     #[serde(default)]
     requires: Vec<String>,
     preview_sha256: Option<String>,
@@ -310,13 +312,16 @@ impl Bundle {
                 "truncated":shown.is_some_and(|s|s.len()!=bytes.len())}),
             );
         }
-        serde_json::json!({"name":m.name,"wm":m.wm,"requires":m.requires,"files":files,
+        serde_json::json!({"name":m.name,"wm":m.wm,"overlay":m.overlay,"requires":m.requires,"files":files,
             "palette":m.palette,"preview":self.preview.is_some(),"wallpaper":self.wallpaper.is_some(),
             "id":digest(toml::to_string(m).expect("serializable manifest").as_bytes())})
     }
     fn describe(&self) {
         let m = &self.manifest;
         println!("{} · {:?} · {} files", m.name, m.wm, m.files.len());
+        if m.overlay {
+            println!("Overlay. Only the listed files and any previous overlay will change.");
+        }
         println!("Requirements: {}", m.requires.join(", "));
         for file in self.report(false)["files"].as_array().unwrap() {
             println!("{}", file["path"].as_str().unwrap());
@@ -359,6 +364,7 @@ pub fn import(
     ensure!(!dst.try_exists()?, "Name in use. Choose --name");
     let mut profile = Profile::new(m.wm, vec![]);
     profile.requires = m.requires;
+    profile.overlay = m.overlay;
     for entry in m.files {
         store.target(&entry.path)?;
         let hash = store.put(&bundle.files[&entry.path])?;
@@ -449,6 +455,7 @@ pub fn export(
         version: 1,
         name: name.into(),
         wm: profile.wm,
+        overlay: profile.overlay,
         requires: profile.requires,
         preview_sha256,
         wallpaper_sha256,

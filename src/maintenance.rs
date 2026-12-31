@@ -134,7 +134,18 @@ impl Store {
             .duration_since(UNIX_EPOCH)?
             .as_nanos()
             .try_into()?;
-        self.new_backup(&format!("rescue-{timestamp}"), change, Some(timestamp))
+        // A partial overlay rollback is sufficient for undo. A named rescue
+        // must also work after the user has left the underlying profile.
+        let mut backup = change.clone();
+        let mut additional = change.target.originals.clone();
+        additional.retain(|key, _| !change.files.contains_key(key));
+        if !additional.is_empty() {
+            backup
+                .files
+                .extend(self.sample(&additional, true, change.target.full())?);
+        }
+        backup.record_edits(&self.state()?.expected);
+        self.new_backup(&format!("rescue-{timestamp}"), &backup, Some(timestamp))
     }
     fn unique(prefix: &str) -> Result<String> {
         Ok(format!(
@@ -148,20 +159,23 @@ impl Store {
         let name = state.active.name.as_deref().context("No active profile")?;
         let profile = self.load(name, true)?;
         let mut keys: Snapshot = state.active.originals.clone();
-        keys.extend(state.expected);
+        keys.extend(state.expected.clone());
+        if let Some(base) = state.active.base_name() {
+            for key in self.expand(&self.load(base, true)?)? {
+                keys.insert(key, None);
+            }
+        }
         for key in self.expand(&profile)? {
             keys.insert(key, None);
         }
-        let files = self.sample(
-            &keys,
-            true,
-            profile.effects.stack.is_some() || state.active.base.stack.is_some(),
-        )?;
-        let change = Change {
+        let files = self.sample(&keys, true, state.active.full())?;
+        let mut change = Change {
             reload: state.active.session(),
             target: state.active,
             files,
+            local_edits: Snapshot::new(),
         };
+        change.record_edits(&state.expected);
         self.new_backup(&id.unwrap_or(Self::unique("backup")?), &change, None)
     }
     pub fn retain_rescues(&self, count: usize, prune: bool, as_json: bool) -> Result<()> {
@@ -223,27 +237,28 @@ impl Store {
         if let Some(new) = new {
             ensure!(!self.manifest(new)?.try_exists()?, "Name in use");
             batch.set(&format!("profiles/{new}.json"), &profile)?;
+        } else if state.active.base_name() == Some(name) {
+            anyhow::bail!("Clear the overlay before deleting the base profile");
         } else if state.active.name.as_deref() == Some(name) {
             ensure!(
                 force,
                 "Active profile. Reset it first or use --force to back up and reset."
             );
-            self.apply(Switch::Reset, false, true, false)?;
+            let switch = if state.active.underlay.is_some() {
+                Switch::ClearOverlay
+            } else {
+                Switch::Reset
+            };
+            self.apply(switch, false, true, false)?;
             state = self.state()?;
         }
-        let update = |target: &mut Option<String>| {
-            if target.as_deref() == Some(name) {
-                *target = new.map(str::to_owned);
-            }
-        };
-        update(&mut state.active.name);
+        state.active.rename_reference(name, new);
         if let Some(u) = &mut state.undo {
-            update(&mut u.target.name);
+            u.target.rename_reference(name, new);
         }
         for id in self.backup_names()? {
             let mut backup: Backup = read(&self.backup_path(&id)?)?;
-            if backup.change.target.name.as_deref() == Some(name) {
-                update(&mut backup.change.target.name);
+            if backup.change.target.rename_reference(name, new) {
                 batch.set(&format!("backups/{id}.json"), &backup)?;
             }
         }

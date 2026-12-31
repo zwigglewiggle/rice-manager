@@ -1,6 +1,7 @@
 version = 1
 name = "Copper Grove"
 wm = "generic"
+overlay = true
 requires = []
 palette = ["#24251f", "#efe8cd", "#a7d9a3", "#f9cb82", "#bf805b", "#f6907e"]
 

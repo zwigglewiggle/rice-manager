@@ -14,4 +14,8 @@ for name in Dark Light; do
     echo "$name" >"$tmp/config/example/theme"
     "$tmp/bin/rice-manager" save "$name" --wm generic example/
 done
+"$tmp/bin/rice-manager" use Light
+echo mint > "$tmp/config/accent"
+"$tmp/bin/rice-manager" save Tint --overlay accent
+echo blue > "$tmp/config/accent"
 timeout 30 "$tmp/bin/rice-ui-test"

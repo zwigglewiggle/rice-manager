@@ -12,12 +12,15 @@ void Gallery::showMenu() {
             },
             true);
     });
-    menu.addAction(tr("Update from live files…"), this, [this, name] {
+    auto updateFiles = menu.addAction(tr("Update from live files…"), this, [this, name] {
         if (Dialogs::confirm(
                 this, tr("Update profile"),
                 tr("Replace the saved files in %1 with the current configuration?").arg(name)))
             mutate({"update", name}, name);
     });
+    updateFiles->setEnabled(name != str(catalog, "base_profile"));
+    if (name == active && catalog["overlay"].toBool())
+        menu.addAction(clearOverlay);
     menu.addAction(tr("Rename…"), this, [this, name] {
         auto value = QInputDialog::getText(this, tr("Rename profile"), tr("New name"),
                                            QLineEdit::Normal, name)
@@ -50,7 +53,7 @@ void Gallery::showMenu() {
                              tr("Remove %1 from your profiles?").arg(name)))
             mutate({"delete", name});
     });
-    remove->setEnabled(name != active);
+    remove->setEnabled(name != active && name != str(catalog, "base_profile"));
     menu.exec(more->mapToGlobal(more->rect().bottomLeft()));
 }
 
@@ -140,7 +143,7 @@ void Gallery::setup() {
     auto toolsMenu = new QMenu(tools);
     tools->setMenu(toolsMenu);
     toolsMenu->addAction(tr("Import folder…"), this, [this] { importBundle(); });
-    toolsMenu->addAction(tr("Save full Hyprland session…"), this, [this] {
+    saveFull = toolsMenu->addAction(tr("Save full Hyprland session…"), this, [this] {
         auto name = QInputDialog::getText(this, tr("Full session"), tr("Profile name")).trimmed();
         if (!name.isEmpty())
             mutate({"full", "save", name}, name);
@@ -162,6 +165,9 @@ void Gallery::setup() {
         if (!name.isEmpty())
             action({"restore", name});
     });
+    clearOverlay =
+        toolsMenu->addAction(tr("Remove overlay…"), this, [this] { action({"clear-overlay"}); });
+    clearOverlay->setObjectName("clearOverlay");
     toolsMenu->addAction(tr("Reset session…"), this, [this] { action({"reset"}); });
     toolsMenu->addSeparator();
     toolsMenu->addAction(tr("Day and night…"), this, [this] {

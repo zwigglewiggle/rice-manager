@@ -48,6 +48,7 @@ QStringList Dialogs::save(QWidget *parent, const Row &catalog) {
     auto layout = new QVBoxLayout(&d);
     layout->setSpacing(12);
     auto name = new QLineEdit;
+    name->setObjectName("profileName");
     name->setPlaceholderText(tr("Profile name"));
     auto wm = new QComboBox;
     wm->addItems(strings(catalog["desktops"]));
@@ -56,6 +57,18 @@ QStringList Dialogs::save(QWidget *parent, const Row &catalog) {
     top->addWidget(name, 2);
     top->addWidget(wm, 1);
     layout->addLayout(top);
+    auto overlay = new QCheckBox(tr("Save as an overlay and keep the underlying desktop"));
+    overlay->setObjectName("overlay");
+    overlay->setToolTip(
+        tr("An overlay replaces the previous overlay. Remove it to restore the files underneath."));
+    layout->addWidget(overlay);
+    QObject::connect(overlay, &QCheckBox::toggled, &d,
+                     [wm, detected = str(catalog, "detected")](bool enabled) {
+                         if (enabled && wm->currentText() == detected)
+                             wm->setCurrentText("generic");
+                         else if (!enabled && wm->currentText() == "generic")
+                             wm->setCurrentText(detected);
+                     });
     auto tabs = new QTabWidget;
     layout->addWidget(tabs, 1);
     auto filesPage = new QWidget;
@@ -156,6 +169,8 @@ QStringList Dialogs::save(QWidget *parent, const Row &catalog) {
     if (!d.exec())
         return {};
     QStringList args{"save", name->text().trimmed(), "--wm", wm->currentText()};
+    if (overlay->isChecked())
+        args << "--overlay";
     if (!wall->text().isEmpty())
         args << "--wallpaper" << wall->text() << "--backend" << backend->currentText();
     if (!palette->text().isEmpty())
@@ -187,7 +202,11 @@ bool Dialogs::review(QWidget *parent, const Row &report, bool exporting) {
         (exporting
              ? tr("Remove private paths, secrets and screenshots before sharing.")
              : tr("Import only saves the profile. Configurations can execute code when loaded. "
-                  "Check the original files, including truncated or binary content."))));
+                  "Review every file, including those without warnings and any truncated or binary "
+                  "content."))));
+    if (report["overlay"].toBool())
+        layout->addWidget(
+            paragraph(tr("Overlay · Keeps your base profile and replaces any previous overlay.")));
     auto requiresList = strings(report["requires"]);
     if (!requiresList.isEmpty())
         layout->addWidget(paragraph(tr("Required programs: %1").arg(requiresList.join(", "))));
@@ -240,6 +259,13 @@ QStringList Dialogs::plan(QWidget *parent, const Row &report, QStringList args) 
     auto layout = new QVBoxLayout(&d);
     layout->addWidget(
         paragraph(tr("Only apply profiles you trust. Desktop configurations can run programs.")));
+    if (report["overlay"].toBool()) {
+        auto base = str(report, "base_profile");
+        layout->addWidget(paragraph(base.isEmpty() ? tr("Apply overlay to the current files.")
+                                                   : tr("Apply overlay over %1.").arg(base)));
+    } else if (args.first() == "clear-overlay") {
+        layout->addWidget(paragraph(tr("Remove the overlay and restore the files underneath.")));
+    }
     layout->addWidget(
         paragraph(tr("Session: %1 · %2").arg(str(report, "reload"), str(report, "mode"))));
     auto list = new QListWidget;

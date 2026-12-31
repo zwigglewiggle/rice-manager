@@ -25,6 +25,8 @@ pub struct Blob {
 pub struct Profile {
     pub version: u8,
     pub wm: Desktop,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overlay: bool,
     pub files: BTreeMap<String, Blob>,
     pub preview: Option<String>,
     #[serde(default)]
@@ -288,7 +290,7 @@ impl Store {
         crate::bundle::validate_requirements(&p.requires)?;
         let full = p.effects.stack.is_some();
         if let Some(stack) = &p.effects.stack {
-            ensure!(p.wm == Desktop::Hyprland, "Invalid stack");
+            ensure!(p.wm == Desktop::Hyprland && !p.overlay, "Invalid stack");
             stack.validate()?;
         }
         for (key, b) in &p.files {
@@ -366,7 +368,7 @@ impl Store {
             }
         }
         Ok(
-            json!({"current":state.active.name,"undo":state.undo.is_some(),"items":items,
+            json!({"current":state.active.name, "overlay":state.active.underlay.is_some(), "base_profile":state.active.base_name(), "undo":state.undo.is_some(),"items":items,
                 "pending":self.root.join("pending.json").exists(), "backups": self.backup_names()?,
                 "migration_available":self.migration_available()?,"config":self.config}),
         )

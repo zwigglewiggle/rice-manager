@@ -65,8 +65,16 @@ diff -u "$HOME/before" "$HOME/after"
 for bundle in community/*/; do
     "$bin" import "$bundle"
 done
+other=$("$bin" catalog | jq -r --arg current "$current" '[.items[] | select(.imported and .name != $current) | .name][0] // $current')
+"$bin" use "$other"
+snapshot > "$HOME/before-overlay"
+"$bin" plan 'Tidal Glass' --json | jq -e --arg p "$other" '.overlay and .base_profile==$p and (.files|length == 3)'
 "$bin" use 'Tidal Glass'
 "$bin" use 'Plum Dusk'
+"$bin" catalog | jq -e --arg p "$other" '.current=="Plum Dusk" and .base_profile==$p'
+"$bin" clear-overlay
+snapshot > "$HOME/after-overlay"
+diff -u "$HOME/before-overlay" "$HOME/after-overlay"
 "$bin" reset
 snapshot > "$HOME/after"
 diff -u "$HOME/before" "$HOME/after"

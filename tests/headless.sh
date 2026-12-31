@@ -55,6 +55,15 @@ printf 'font pango:monospace 10\nset $rice dark\n' > "$config"
 "$ipc" -t get_config | grep -q 'rice dark'
 "$app" undo
 "$ipc" -t get_config | grep -q 'rice base'
+echo mint > "$XDG_CONFIG_HOME/accent"
+"$app" save Mint --overlay accent
+echo blue > "$XDG_CONFIG_HOME/accent"
+"$app" use Mint
+test "$(cat "$XDG_CONFIG_HOME/accent")" = mint
+"$ipc" -t get_config | grep -q 'rice base'
+"$app" clear-overlay
+test "$(cat "$XDG_CONFIG_HOME/accent")" = blue
+"$ipc" -t get_config | grep -q 'rice base'
 "$app" reset
 "$ipc" -t get_config | grep -q 'rice dark'
 echo "$wm real IPC round trip passed"

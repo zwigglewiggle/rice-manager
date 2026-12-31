@@ -1,6 +1,7 @@
 version = 1
 name = "Plum Dusk"
 wm = "generic"
+overlay = true
 requires = []
 palette = ["#231c34", "#ede7fb", "#c4a5fc", "#ffb699", "#a174bd", "#ff8fbb"]
 
