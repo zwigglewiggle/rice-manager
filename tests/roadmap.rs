@@ -305,7 +305,19 @@ fn reports_are_read_only_and_toml_review_binds_the_import() {
     let dir = h.path("bundle");
     let folder = dir.to_str().unwrap();
     let report = d.json(&["inspect", folder, "--json"]);
-    assert_eq!(report["files"][0]["warnings"].as_array().unwrap().len(), 4);
+    let warnings = report["files"][0]["warnings"].as_array().unwrap();
+    for flag in [
+        "execution directive",
+        "possible private file",
+        "personal home path",
+        "script or application code",
+        "file type or path not assessed",
+    ] {
+        assert!(
+            warnings.contains(&json!(flag)),
+            "missing {flag}: {warnings:?}"
+        );
+    }
     for cmd in ["catalog", "doctor", "list", "gc"] {
         d.json(&[cmd, "--json"]);
     }
@@ -446,3 +458,6 @@ fn validate_niri_candidate_before_writing() {
     assert_eq!(h.read("niri/config.kdl"), "good");
     assert!(!h.store("pending.json").exists());
 }
+
+#[path = "cases/review.rs"]
+mod review;

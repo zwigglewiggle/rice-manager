@@ -1,0 +1,279 @@
+use super::*;
+
+#[test]
+fn recover_preserves_manual_repairs_including_absence() {
+    let h = Home::new();
+    h.stub("swaymsg", "exit 1");
+    h.file("a", "failed candidate");
+    h.file("b", "failed candidate");
+    h.ok(&["save", "S", "--wm", "sway", "a", "b"]);
+    h.file("a", "good original");
+    h.file("b", "good original");
+    h.run(&["use", "S"], &[("SWAYSOCK", "fake")], false);
+    assert!(h.store("pending.json").exists());
+    h.file("a", "manual repair");
+    fs::remove_file(h.cfg("b")).unwrap();
+    h.ok(&["recover", "--files-only"]);
+    assert_eq!(h.read("a"), "good original");
+    assert_eq!(h.read("b"), "good original");
+    let list = h.json(&["backups", "--json"]);
+    let id = list
+        .as_array()
+        .unwrap()
+        .last()
+        .expect("pre-recovery rescue missing")
+        .as_str()
+        .unwrap();
+    assert!(id.starts_with("rescue-"));
+    h.ok(&["gc", "--prune"]);
+    h.stub("swaymsg", "exit 0");
+    h.run(&["restore", id], &[("SWAYSOCK", "stub")], true);
+    assert_eq!(h.read("a"), "manual repair");
+    assert!(!h.cfg("b").exists());
+}
+
+#[test]
+fn timer_catches_up_and_session_variables_are_imported_selectively() {
+    let h = Home::new();
+    h.pair();
+    h.stub("systemctl", "exit 0");
+    h.run(
+        &["schedule", "--day", "A", "--night", "B"],
+        &[("SWAYSOCK", "example"), ("SECRET_VARIABLE", "hidden")],
+        true,
+    );
+    let timer = h.read("systemd/user/rice-day-night.timer");
+    assert!(timer.contains("Persistent=true") && timer.contains("OnActiveSec="));
+    let calls = fs::read_to_string(h.path("log")).unwrap();
+    assert!(
+        calls
+            .lines()
+            .any(|s| s.contains("import-environment") && s.contains("SWAYSOCK"))
+    );
+    assert!(!calls.contains("SECRET_VARIABLE"));
+}
+
+#[test]
+fn inspect_risky_or_unknown_entries() {
+    let h = Home::new();
+    h.file("git/config", "[core]\npager = sh -c 'echo demo'");
+    h.file("kitty/kitty.conf", "launch --type=background sh -c echo");
+    h.file("unfamiliar/theme", "theme");
+    h.ok(&["save", "Risk", "git/", "kitty/", "unfamiliar/"]);
+    h.ok(&["export", "Risk", "out"]);
+    let info = h.json(&["inspect", "out", "--json"]);
+    for row in info["files"].as_array().unwrap() {
+        if row["path"] == "unfamiliar/theme" {
+            assert!(row["warnings"].to_string().contains("not assessed"));
+        } else {
+            assert!(row["warnings"].to_string().contains("execution"), "{row}");
+        }
+    }
+}
+#[test]
+fn block_user_tmpfiles_on_both_import_and_export() {
+    let h = Home::new();
+    h.file("user-tmpfiles.d/example.conf", "demo");
+    h.ok(&["save", "T", "user-tmpfiles.d/"]);
+    h.fail(&["export", "T", "bad"]);
+    h.file("sample", "demo");
+    h.ok(&["save", "P", "sample"]);
+    h.ok(&["export", "P", "out"]);
+    let manifest = h.path("out/rice.toml");
+    let text = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("\"sample\"", "\"user-tmpfiles.d/example.conf\"");
+    fs::write(manifest, text).unwrap();
+    fs::create_dir(h.path("out/config/user-tmpfiles.d")).unwrap();
+    fs::rename(
+        h.path("out/config/sample"),
+        h.path("out/config/user-tmpfiles.d/example.conf"),
+    )
+    .unwrap();
+    h.fail(&["inspect", "out"]);
+    h.fail(&["import", "out", "--name", "unsafe"]);
+}
+
+#[test]
+fn diff_shows_control_bytes_without_terminal_interpretation() {
+    let h = Home::new();
+    h.file("text", "\x1b[31mred\x1b[0m\n");
+    h.ok(&["save", "A", "text"]);
+    h.file("text", "red\r\n");
+    let text = h.ok(&["diff", "A", "--text"]);
+    assert!(!text.contains('\x1b'), "raw escape");
+    assert!(
+        text.contains("\\x1b[31m"),
+        "control silently dropped: {text}"
+    );
+    assert!(text.contains("\\r"));
+}
+#[test]
+fn cleanup_is_opt_in_and_never_uses_backup_names_as_proof() {
+    let h = Home::new();
+    h.pair();
+    h.ok(&["backup", "rescue-1234"]);
+    for name in ["B", "A", "B"] {
+        h.ok(&["use", name, "--force"]);
+    }
+    let before = h.json(&["backups", "--json"]);
+    assert_eq!(before.as_array().unwrap().len(), 4);
+    let dry = h.json(&["backups", "--keep-rescues", "1", "--json"]);
+    assert_eq!(dry["remove"].as_array().unwrap().len(), 2);
+    assert_eq!(before, h.json(&["backups", "--json"]));
+    h.ok(&["backups", "--keep-rescues", "1", "--prune"]);
+    let ids = h.json(&["backups", "--json"]);
+    assert_eq!(ids.as_array().unwrap().len(), 2);
+    assert!(ids.as_array().unwrap().contains(&json!("rescue-1234")));
+}
+#[test]
+fn active_swaybg_asset_survives_failed_stop_and_cleanup() {
+    let h = Home::new();
+    h.stub("systemd-run", "exit 0");
+    h.stub("systemctl", "exit 1");
+    h.file("x", "plain");
+    h.ok(&["save", "Plain", "x"]);
+    h.file("x", "wall");
+    fs::write(h.path("wall"), "independent image bytes").unwrap();
+    h.ok(&[
+        "save",
+        "Image",
+        "--wallpaper",
+        "wall",
+        "--backend",
+        "swaybg",
+        "x",
+    ]);
+    h.ok(&["use", "Image"]);
+    let hash = h.json(&["catalog"])["items"][0]["wall"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.ok(&["reset"]);
+    h.ok(&["delete", "Image"]);
+    h.ok(&["use", "Plain"]);
+    h.ok(&["gc", "--prune"]);
+    assert!(std::path::Path::new(&hash).exists());
+    h.stub("systemctl", "exit 0");
+    h.ok(&["reset"]);
+    h.ok(&["gc", "--prune"]);
+    assert!(!std::path::Path::new(&hash).exists());
+}
+
+#[test]
+fn linked_directories_give_an_actionable_error() {
+    let h = Home::new();
+    h.file("stored/config", "native");
+    symlink(h.cfg("stored"), h.cfg("kitty")).unwrap();
+    let message = h.fail(&["save", "X", "kitty/"]);
+    assert!(
+        message.contains("Symlink") && message.contains("regular") && message.contains("kitty"),
+        "{message}"
+    );
+}
+
+#[test]
+fn explicit_recovery_saves_even_a_repair_matching_the_candidate() {
+    let h = Home::new();
+    h.stub("swaymsg", "exit 1");
+    h.file("file", "candidate");
+    h.ok(&["save", "Failed", "--wm", "sway", "file"]);
+    h.file("file", "before");
+    h.run(&["use", "Failed"], &[("SWAYSOCK", "stub")], false);
+    assert!(h.ok(&["backups"]).is_empty());
+    h.file("file", "candidate");
+    h.ok(&["recover", "--files-only"]);
+    assert!(h.ok(&["backups"]).starts_with("rescue-"));
+    assert_eq!(h.read("file"), "before");
+}
+
+#[test]
+fn retries_a_stale_swaybg_unit_after_logout() {
+    let h = Home::new();
+    h.stub("systemd-run", "exit 0");
+    h.stub(
+        "systemctl",
+        "case \"$*\" in *show*) echo not-found;; *) exit 1;; esac",
+    );
+    h.file("file", "contents");
+    fs::write(h.path("bg"), "bg").unwrap();
+    h.ok(&[
+        "save",
+        "Image",
+        "--wallpaper",
+        "bg",
+        "--backend",
+        "swaybg",
+        "file",
+    ]);
+    h.ok(&["use", "Image"]);
+    h.ok(&["use", "Image"]);
+    assert_eq!(
+        fs::read_to_string(h.path("log"))
+            .unwrap()
+            .matches("systemd-run ")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn schedule_refreshes_only_the_current_session_and_respects_disabled_timer() {
+    let h = Home::new();
+    h.pair();
+    h.stub("systemctl", "exit 0");
+    h.ok(&["session-ready"]);
+    assert!(!h.path("log").exists());
+    h.ok(&["schedule", "--day", "A", "--night", "B"]);
+    h.run(
+        &["session-ready"],
+        &[
+            ("DISPLAY", ":42"),
+            ("I3SOCK", "stub"),
+            ("NIRI_SOCKET", "stub"),
+            ("SOME_KEY", "private"),
+        ],
+        true,
+    );
+    let log = fs::read_to_string(h.path("log")).unwrap();
+    let line = log
+        .lines()
+        .find(|line| line.contains("import-environment"))
+        .unwrap();
+    for var in ["DISPLAY", "I3SOCK", "NIRI_SOCKET"] {
+        assert!(line.contains(var));
+    }
+    assert!(log.contains("start --no-block rice-day-night.service"));
+    assert!(!log.contains("SOME_KEY") && !log.contains("private"));
+    assert!(
+        !log.contains("import-environment\n"),
+        "must never import the entire environment"
+    );
+    h.ok(&["schedule-off"]);
+    let log = fs::read_to_string(h.path("log")).unwrap();
+    h.ok(&["session-ready"]);
+    assert_eq!(fs::read_to_string(h.path("log")).unwrap(), log);
+}
+
+#[test]
+fn timer_keeps_xdg_directories_and_does_not_switch_a_different_session() {
+    let h = Home::new();
+    h.pair();
+    h.stub("systemctl", "exit 0");
+    h.stub(
+        "loginctl",
+        r#"case "$*" in *Display*) echo 9;; *Active*) echo yes;; *LockedHint*) echo no;; esac"#,
+    );
+    let args = ["schedule", "--day", "A", "--night", "B"];
+    h.ok(&args);
+    let service = h.read("systemd/user/rice-day-night.service");
+    assert!(
+        service.contains("XDG_CONFIG_HOME=") && service.contains("XDG_DATA_HOME="),
+        "{service}"
+    );
+    for (day, night) in [("A", "B"), ("B", "A")] {
+        h.ok(&["schedule", "--day", day, "--night", night]);
+        h.run(&["tick"], &[("XDG_SESSION_ID", "8")], true);
+        assert_eq!(h.read("theme"), "A");
+    }
+}

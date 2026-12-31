@@ -74,6 +74,7 @@ fn key_valid(key: &str) -> Result<()> {
         "autostart",
         "autostart-scripts",
         "environment.d",
+        "user-tmpfiles.d",
         "plasma-workspace/env",
         "plasma-workspace/shutdown",
         "fish/conf.d",
@@ -259,19 +260,37 @@ impl Bundle {
                 }
                 if s.lines().any(|l| {
                     let l = l.to_ascii_lowercase();
-                    [
+                    let word = l.trim().split([' ', '\t', '=']).next().unwrap_or_default();
+                    matches!(
+                        word,
+                        "launch" | "pager" | "editor" | "sshcommand" | "command" | "shell"
+                    ) || [
                         "exec",
                         "spawn-at-startup",
                         "spawn(",
                         "os.system",
                         "subprocess",
                         "run-shell",
+                        "sh -c",
+                        "shell-command",
+                        "spawn ",
+                        "includeif",
                     ]
                     .iter()
                     .any(|s| l.contains(s))
                 }) {
                     warnings.push("execution directive");
                 }
+            }
+            // An empty heuristic scan can never certify a file. Only label
+            // the small set of configuration families with known directives.
+            if text.is_none()
+                || !matches!(
+                    lower.split('/').next(),
+                    Some("kitty" | "waybar" | "rofi" | "hypr" | "sway" | "i3" | "niri" | "git")
+                )
+            {
+                warnings.push("file type or path not assessed");
             }
             let shown = if contents {
                 text.map(|s| {
@@ -306,7 +325,7 @@ impl Bundle {
             }
         }
         println!(
-            "Review before use. Desktop configurations can run programs. Checksums do not establish trust."
+            "Review every file, including those without warnings. Desktop configurations can run programs. Checksums do not establish trust."
         );
     }
 }

@@ -1,8 +1,8 @@
 //! Opt-in per-user scheduling. The same dirty and session checks apply to tick.
 use crate::{
     desktop::Desktop,
-    hypr::session::cmd,
     maintenance::Batch,
+    process::run as cmd,
     store::{Store, atomic, read, write},
     transaction::Switch,
 };
@@ -62,7 +62,70 @@ impl Plan {
     }
 }
 
+const MARKER: &str = "# Managed by Rice gallery\n";
+const TIMER: &str = "rice-day-night.timer";
+const SERVICE: &str = "rice-day-night.service";
+
+fn system(args: &[&str]) -> Result<String> {
+    cmd("systemctl", &[&["--user"][..], args].concat())
+}
+
+fn import_session() -> Result<()> {
+    // Never call import-environment with an empty list. That would send the
+    // complete environment, including secrets, to every future user service.
+    let mut args = vec!["import-environment"];
+    for key in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_DESKTOP",
+        "XDG_SESSION_ID",
+        "DESKTOP_SESSION",
+        "SWAYSOCK",
+        "I3SOCK",
+        "NIRI_SOCKET",
+        "HYPRLAND_INSTANCE_SIGNATURE",
+    ] {
+        if env::var_os(key).is_some_and(|s| !s.is_empty()) {
+            args.push(key);
+        }
+    }
+    if args.len() > 1 {
+        system(&args)?;
+    }
+    Ok(())
+}
+
+fn unit_path(path: &std::path::Path) -> Result<String> {
+    let path = path.to_str().context("Unsupported path in systemd unit")?;
+    ensure!(
+        !path.contains(char::is_control),
+        "Invalid path in systemd unit"
+    );
+    Ok(path
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%"))
+}
+
 impl Store {
+    pub fn session_ready(&self) -> Result<()> {
+        if !self.root.join("schedule.json").is_file() {
+            return Ok(());
+        }
+        let service = self.target("systemd/user/rice-day-night.service")?;
+        if !service.try_exists()?
+            || !fs::read_to_string(service)?.starts_with(MARKER)
+            || system(&["is-enabled", TIMER]).is_err()
+        {
+            return Ok(());
+        }
+        import_session()?;
+        system(&["start", "--no-block", SERVICE])?;
+        Ok(())
+    }
+
     pub fn edit_schedule(&self, name: &str, new: Option<&str>, batch: &mut Batch) -> Result<()> {
         let file = self.root.join("schedule.json");
         if !file.try_exists()? {
@@ -82,12 +145,10 @@ impl Store {
         let timer = self.target("systemd/user/rice-day-night.timer")?;
         let service = self.target("systemd/user/rice-day-night.service")?;
         let config = self.root.join("schedule.json");
-        let marker = "# Managed by Rice gallery\n";
-        let system = |args: &[&str]| cmd("systemctl", &[&["--user"][..], args].concat());
-        let name = "rice-day-night.timer";
+        let name = TIMER;
         for path in [&service, &timer] {
             ensure!(
-                !path.try_exists()? || fs::read_to_string(path)?.starts_with(marker),
+                !path.try_exists()? || fs::read_to_string(path)?.starts_with(MARKER),
                 "Unmanaged systemd unit"
             );
         }
@@ -110,14 +171,9 @@ impl Store {
             day.wm == night.wm || [day.wm, night.wm].contains(&Desktop::Generic),
             "Choose compatible desktops"
         );
-        let exe = env::current_exe()?;
-        let path = exe.to_str().context("Unsupported executable path")?;
-        ensure!(!path.contains(char::is_control), "Invalid executable path");
-        let path = path
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('%', "%%")
-            .replace('$', "$$");
+        let path = unit_path(&env::current_exe()?)?.replace('$', "$$");
+        let config_home = unit_path(&self.config)?;
+        let data_home = unit_path(self.root.parent().context("Store has no parent")?)?;
         let mut previous = Vec::new();
         for file in [&service, &timer, &config] {
             previous.push((
@@ -131,8 +187,33 @@ impl Store {
         }
         let enabled = system(&["is-enabled", name]).is_ok();
         let result = (|| -> Result<()> {
-            atomic(&service,format!("{marker}[Unit]\nDescription=Rice profile by local time\n[Service]\nType=oneshot\nExecStart=\"{path}\" tick\n").as_bytes(),0o600)?;
-            atomic(&timer,format!("{marker}[Unit]\nDescription=Rice day and night\n[Timer]\nOnCalendar=*-*-* {}:00\nOnCalendar=*-*-* {}:00\nAccuracySec=15s\n[Install]\nWantedBy=timers.target\n",plan.morning,plan.evening).as_bytes(),0o600)?;
+            let service_text = format!(
+                "{MARKER}[Unit]
+Description=Rice profile by local time
+[Service]
+Type=oneshot
+Environment=\"XDG_CONFIG_HOME={config_home}\" \"XDG_DATA_HOME={data_home}\"
+ExecStart=\"{path}\" tick
+"
+            );
+            let timer_text = format!(
+                "{MARKER}[Unit]
+Description=Rice day and night
+[Timer]
+OnCalendar=*-*-* {}:00
+OnCalendar=*-*-* {}:00
+Persistent=true
+OnActiveSec=15s
+OnUnitInactiveSec=5min
+AccuracySec=15s
+[Install]
+WantedBy=timers.target
+",
+                plan.morning, plan.evening
+            );
+            import_session()?;
+            atomic(&service, service_text.as_bytes(), 0o600)?;
+            atomic(&timer, timer_text.as_bytes(), 0o600)?;
             write(&config, &plan)?;
             system(&["daemon-reload"])?;
             system(&["enable", "--now", name])?;
@@ -189,12 +270,22 @@ impl Store {
             return Ok(());
         }
         let wm = self.load(target, false)?.wm;
-        if env::var("XDG_SESSION_ID").ok().as_deref() != Some(&sid)
-            || (wm == Desktop::Hyprland && env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none())
+        let desktop = if wm == Desktop::Generic {
+            state.active.session()
+        } else {
+            wm
+        };
+        let session = env::var("XDG_SESSION_ID").ok().filter(|s| !s.is_empty());
+        if session.as_ref().is_some_and(|id| id != &sid) {
+            return Ok(());
+        }
+        if session.is_none()
+            || (desktop == Desktop::Hyprland
+                && env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none_or(|s| s.is_empty()))
         {
             let mut child = Command::new(env::current_exe()?);
             child.arg("tick").env("XDG_SESSION_ID", &sid);
-            if wm == Desktop::Hyprland || state.active.session() == Desktop::Hyprland {
+            if desktop == Desktop::Hyprland {
                 let instances: Vec<serde_json::Value> =
                     serde_json::from_str(&cmd("hyprctl", &["-j", "instances"])?)?;
                 if instances.len() != 1 {

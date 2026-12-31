@@ -166,7 +166,13 @@ enum Action {
     Backup {
         name: Option<String>,
     },
-    Backups,
+    /// List backups or preview cleanup of automatically created rescue backups.
+    Backups {
+        #[arg(long)]
+        keep_rescues: Option<usize>,
+        #[arg(long, requires = "keep_rescues")]
+        prune: bool,
+    },
     Restore {
         name: String,
         #[arg(long)]
@@ -207,6 +213,8 @@ enum Action {
         night_at: String,
     },
     ScheduleOff,
+    /// Refresh the scheduled desktop's IPC environment at graphical login.
+    SessionReady,
     #[command(hide = true)]
     Tick,
     /// Open the optional Qt gallery.
@@ -276,10 +284,11 @@ fn main() -> Result<()> {
             | Check { .. }
             | Plan { .. }
             | Diff { .. }
-            | Backups
+            | Backups { prune: false, .. }
             | Gc { prune: false, .. }
             | Export { .. }
             | Schedule { day: None, .. }
+            | SessionReady
     );
     let store = Store::open(readonly)?;
     if !readonly && !matches!(action, Recover { .. }) {
@@ -380,7 +389,11 @@ fn main() -> Result<()> {
             }
         }
         List => list(store.names()?),
-        Backups => list(store.backup_names()?),
+        Backups {
+            keep_rescues: Some(count),
+            prune,
+        } => store.retain_rescues(count, prune, structured)?,
+        Backups { .. } => list(store.backup_names()?),
         Catalog => {
             let mut data = store.catalog()?;
             data["detected"] = json!(Desktop::detect());
@@ -531,6 +544,7 @@ fn main() -> Result<()> {
             }
         }
         ScheduleOff => store.schedule(None)?,
+        SessionReady => store.session_ready()?,
         Tick => store.tick()?,
         Menu { .. } | Detect => unreachable!(),
     }

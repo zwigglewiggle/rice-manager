@@ -71,10 +71,21 @@ fn text_change(old: &[u8], new: &[u8]) -> Option<String> {
     for (lines, mark) in [(&a, '-'), (&b, '+')] {
         for line in &lines[prefix..lines.len() - tail] {
             out.push(mark);
-            out.extend(
-                line.chars()
-                    .filter(|c| !c.is_control() || *c == '\t' || *c == '\n'),
-            );
+            for c in line.chars() {
+                match c {
+                    '\n' | '\t' => out.push(c),
+                    '\r' => out.push_str("\\r"),
+                    c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+                    '\u{061c}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}' => {
+                        out.extend(c.escape_unicode());
+                    }
+                    _ => out.push(c),
+                }
+            }
             if !line.ends_with('\n') {
                 out.push_str("\n\\ No newline at end of file\n");
             }

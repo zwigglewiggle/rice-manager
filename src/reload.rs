@@ -187,11 +187,24 @@ impl Store {
     }
 
     fn set_wallpaper(&self, old: &Effects, next: &Effects) -> Result<()> {
-        if old.backend == Backend::Swaybg {
-            run(
-                "systemctl",
-                &["--user", "stop", "rice-manager-wallpaper.service"],
-            )?;
+        let pin = self.root.join("swaybg.json");
+        // A transient unit may survive a failed stop or a files-only recovery.
+        // Keep its object reachable and retry until systemd confirms it is gone.
+        if old.backend == Backend::Swaybg && !pin.try_exists()? {
+            write(&pin, &old.wallpaper)?;
+        }
+        if pin.try_exists()? {
+            let unit = "rice-manager-wallpaper.service";
+            if let Err(error) = run("systemctl", &["--user", "stop", unit]) {
+                let state = run(
+                    "systemctl",
+                    &["--user", "show", unit, "-p", "LoadState", "--value"],
+                );
+                if !state.is_ok_and(|s| s == "not-found") {
+                    return Err(error);
+                }
+            }
+            fs::remove_file(&pin)?;
         }
         if next.backend == Backend::None {
             return Ok(());
@@ -218,6 +231,8 @@ impl Store {
                 )?;
             }
             Backend::Swaybg => {
+                // Pin before spawning, including the ambiguous timeout case.
+                write(&pin, hash)?;
                 run(
                     "systemd-run",
                     &[

@@ -55,6 +55,14 @@ impl Store {
     }
 
     pub(super) fn convert(&self, dir: &Path, name: &str) -> Result<Profile> {
+        Ok(self.convert_with_source(dir, name)?.0)
+    }
+
+    fn convert_with_source(
+        &self,
+        dir: &Path,
+        name: &str,
+    ) -> Result<(Profile, BTreeMap<String, Blob>)> {
         self.manifest(name)?;
         let info = session::info(dir)?;
         ensure!(info.name == name, "Wrong profile name");
@@ -113,12 +121,15 @@ impl Store {
                 break;
             }
         }
+        // Compare the active files against the historic profile, before replacing
+        // wallpaper paths and embedding a copy in the portable snapshot.
+        let original = p.files.clone();
         if stack.ii() && !info.wallpaper.is_empty() {
             self.embed_wallpaper(&mut p, &session::wallpaper(dir)?)?;
         }
         self.validate_full(&p)?;
         self.refresh_assets(&mut p)?;
-        Ok(p)
+        Ok((p, original))
     }
 
     fn validate_full(&self, p: &Profile) -> Result<()> {
@@ -251,6 +262,13 @@ impl Store {
         } else {
             None
         };
+        let current_file = root.join("current.json");
+        let current_name = current_file
+            .is_file()
+            .then(|| read::<String>(&current_file))
+            .transpose()?;
+        let mut current_source = BTreeMap::new();
+        let mut dirty = vec![];
         let mut profiles = BTreeMap::new();
         let mut batch = Batch::default();
         for entry in fs::read_dir(root.join("profiles"))? {
@@ -271,7 +289,10 @@ impl Store {
             if let Some(pin) = pins.get(&name) {
                 ensure!(*pin == hash, "Snapshot differs from prior import: {name}");
             }
-            let mut profile = self.convert(&entry.path(), &name)?;
+            let (mut profile, original) = self.convert_with_source(&entry.path(), &name)?;
+            if current_name.as_ref() == Some(&name) {
+                current_source = original;
+            }
             ensure!(
                 hash == verify(&entry.path(), &name)?,
                 "Source changed during migration"
@@ -300,8 +321,7 @@ impl Store {
             plan.validate()?;
             batch.set("schedule.json", &plan)?;
         }
-        if root.join("current.json").is_file() {
-            let name: String = read(&root.join("current.json"))?;
+        if let Some(name) = current_name {
             let current = profiles.get(&name).context("Unknown current profile")?;
             let mut keys: Snapshot = Snapshot::new();
             for p in profiles.values() {
@@ -315,6 +335,16 @@ impl Store {
                 }
             }
             let originals = self.sample(&keys, true, true)?;
+            let mut expected = originals.clone();
+            for (key, value) in &mut expected {
+                if managed(current, key) {
+                    let stored = current_source.remove(key);
+                    if *value != stored {
+                        dirty.push(key.clone());
+                    }
+                    *value = stored;
+                }
+            }
             let active = Active {
                 name: Some(name),
                 wm: Desktop::Hyprland,
@@ -325,7 +355,7 @@ impl Store {
             };
             let backup = Change {
                 target: active.clone(),
-                files: originals.clone(),
+                files: originals,
                 reload: Desktop::Hyprland,
             };
             ensure!(
@@ -335,7 +365,7 @@ impl Store {
             batch.set("backups/pre-migration.json", &backup)?;
             let mut state = State {
                 active,
-                expected: originals,
+                expected,
                 undo: None,
             };
             let dir = root.join("undo");
@@ -368,6 +398,15 @@ impl Store {
             "Migrated {} profiles. The legacy collection is unchanged.",
             profiles.len()
         );
+        if !dirty.is_empty() {
+            println!("Local changes in the active profile (preserved in pre-migration):");
+            for key in dirty {
+                println!("  {key}");
+            }
+            println!(
+                "Review rice-manager diff and run rice-manager update to keep these edits before switching."
+            );
+        }
         Ok(())
     }
 

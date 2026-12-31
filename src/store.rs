@@ -172,7 +172,10 @@ impl Store {
         } else {
             (self.config.clone(), key)
         };
-        ensure!(!path.is_symlink(), "Symlinked configuration root");
+        ensure!(
+            !path.is_symlink(),
+            "Symlinked configuration root. Select a regular directory as XDG_CONFIG_HOME."
+        );
         let mut parts = rel.split('/').peekable();
         while let Some(part) = parts.next() {
             ensure!(
@@ -185,7 +188,7 @@ impl Store {
             if path.is_symlink() {
                 ensure!(
                     last && allow_link && !directory && crate::hypr::icon(key),
-                    "Symlinks not supported: {key}"
+                    "Symlink in {key}. Select regular files in an unlinked directory, or exclude the linked path with --exclude."
                 );
             } else if path.try_exists()? {
                 ensure!(

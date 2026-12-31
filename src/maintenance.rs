@@ -27,6 +27,15 @@ impl Batch {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Backup {
+    #[serde(flatten)]
+    change: Change,
+    // Older and user-named snapshots are always retained, regardless of name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rescue_created_ns: Option<u64>,
+}
+
 impl Store {
     fn metadata_path(&self, key: &str) -> Result<PathBuf> {
         if let Some((dir, name)) = key.split_once('/') {
@@ -107,15 +116,25 @@ impl Store {
     pub fn read_backup(&self, id: &str) -> Result<Change> {
         read(&self.backup_path(id)?)
     }
-    fn new_backup(&self, id: &str, change: &Change) -> Result<()> {
+    fn new_backup(&self, id: &str, change: &Change, rescue_created_ns: Option<u64>) -> Result<()> {
         let path = self.backup_path(id)?;
         ensure!(!path.try_exists()?, "Backup already exists");
-        write(&path, change)?;
+        write(
+            &path,
+            &Backup {
+                change: change.clone(),
+                rescue_created_ns,
+            },
+        )?;
         println!("Backup: {id}");
         Ok(())
     }
     pub fn rescue(&self, change: &Change) -> Result<()> {
-        self.new_backup(&Self::unique("rescue")?, change)
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)?
+            .as_nanos()
+            .try_into()?;
+        self.new_backup(&format!("rescue-{timestamp}"), change, Some(timestamp))
     }
     fn unique(prefix: &str) -> Result<String> {
         Ok(format!(
@@ -143,8 +162,51 @@ impl Store {
             target: state.active,
             files,
         };
-        self.new_backup(&id.unwrap_or(Self::unique("backup")?), &change)
+        self.new_backup(&id.unwrap_or(Self::unique("backup")?), &change, None)
     }
+    pub fn retain_rescues(&self, count: usize, prune: bool, as_json: bool) -> Result<()> {
+        let mut rescues = vec![];
+        for id in self.backup_names()? {
+            let backup: Backup = read(&self.backup_path(&id)?)?;
+            if let Some(timestamp) = backup.rescue_created_ns {
+                rescues.push((timestamp, id));
+            }
+        }
+        rescues.sort();
+        let remove: Vec<_> = rescues
+            .iter()
+            .take(rescues.len().saturating_sub(count))
+            .map(|(_, id)| id)
+            .collect();
+        if prune && !remove.is_empty() {
+            let mut batch = Batch::default();
+            for id in &remove {
+                batch.remove(&format!("backups/{id}.json"));
+            }
+            self.commit(batch)?;
+        }
+        if as_json {
+            println!(
+                "{}",
+                json!({"dry_run": !prune, "remove": remove, "kept": rescues.len() - remove.len()})
+            );
+        } else {
+            for id in &remove {
+                println!("{id}");
+            }
+            println!(
+                "{} automatic backups. {}",
+                remove.len(),
+                if prune {
+                    "Removed. Review rice-manager gc to reclaim storage."
+                } else {
+                    "Dry run. Use --prune to remove."
+                }
+            );
+        }
+        Ok(())
+    }
+
     pub fn forget_backup(&self, id: &str) -> Result<()> {
         self.read_backup(id)?;
         let mut batch = Batch::default();
@@ -179,9 +241,9 @@ impl Store {
             update(&mut u.target.name);
         }
         for id in self.backup_names()? {
-            let mut backup = self.read_backup(&id)?;
-            if backup.target.name.as_deref() == Some(name) {
-                update(&mut backup.target.name);
+            let mut backup: Backup = read(&self.backup_path(&id)?)?;
+            if backup.change.target.name.as_deref() == Some(name) {
+                update(&mut backup.change.target.name);
                 batch.set(&format!("backups/{id}.json"), &backup)?;
             }
         }
@@ -212,7 +274,12 @@ impl Store {
         for id in self.backup_names()? {
             references(&serde_json::to_value(self.read_backup(&id)?)?, &mut marked);
         }
-        for file in ["pending.json", "maintenance.json", "vim.json"] {
+        for file in [
+            "pending.json",
+            "maintenance.json",
+            "vim.json",
+            "swaybg.json",
+        ] {
             let path = self.root.join(file);
             if path.try_exists()? {
                 references(&read(&path)?, &mut marked);

@@ -96,22 +96,29 @@ esac
         String::from_utf8(result.stdout).unwrap()
     };
     assert!(cli(&["list"], true).is_empty());
-    cli(&["import-rice"], true);
+    let migration = cli(&["import-rice"], true);
+    assert!(migration.contains("hypr/hyprlock.conf") && migration.contains("pre-migration"));
     assert_eq!(cli(&["list"], true), "Example\n");
-    cli(&["plan", "Example"], true);
+    let after_import: serde_json::Value =
+        serde_json::from_str(&cli(&["plan", "Example", "--json"], true)).unwrap();
+    assert_eq!(
+        after_import["dirty"],
+        serde_json::json!(["hypr/hyprlock.conf"])
+    );
+    cli(&["use", "Example"], false);
     assert_eq!(fs::read(&lock).unwrap(), b"old");
     assert!(
         !home.join("evaluated").exists(),
         "migration and plan ran Lua"
     );
     fs::write(home.join("locked"), "").unwrap();
-    cli(&["use", "Example"], false);
+    cli(&["use", "Example", "--force"], false);
     fs::remove_file(home.join("locked")).unwrap();
     fs::write(home.join("reject"), "").unwrap();
-    cli(&["use", "Example"], false);
+    cli(&["use", "Example", "--force"], false);
     assert_eq!(fs::read(&lock).unwrap(), b"old");
     assert!(!root.join("pending").exists());
-    cli(&["use", "Example"], true);
+    cli(&["use", "Example", "--force"], true);
     assert_eq!(fs::read(&lock).unwrap(), b"new");
     assert_eq!(fs::read(&monitor).unwrap(), b"local");
     cli(&["undo"], true);

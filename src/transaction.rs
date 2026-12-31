@@ -168,6 +168,10 @@ impl Store {
     }
 
     pub fn recover(&self, files_only: bool) -> Result<()> {
+        self.rollback(files_only, None)
+    }
+
+    fn rollback(&self, files_only: bool, attempted: Option<&Snapshot>) -> Result<()> {
         let path = self.root.join("pending.json");
         if !path.try_exists()? {
             if self.legacy_pending()? {
@@ -183,7 +187,27 @@ impl Store {
         {
             hypr::session::unlocked().context("Outside the session use recover --files-only")?;
         }
-        self.execute(&pending.rollback,&pending.attempted,files_only)
+        let rollback = &pending.rollback;
+        let links = rollback.target.full() || pending.attempted.stack.is_some();
+        self.verify_files(&rollback.files, links)?;
+        // A crash can leave a mixture of old and proposed values. Preserve any
+        // later repairs, including chmod and deletions, before replaying the journal.
+        let live = self.sample(&rollback.files, false, links)?;
+        if live.iter().any(|(key, value)| {
+            rollback.files.get(key) != Some(value)
+                && attempted.and_then(|files| files.get(key)) != Some(value)
+        }) {
+            let files = self.sample(&rollback.files, true, links)?;
+            ensure!(
+                files == live,
+                "Files changed during recovery. Try recover again."
+            );
+            self.rescue(&Change {
+                files,
+                ..rollback.clone()
+            })?;
+        }
+        self.execute(rollback,&pending.attempted,files_only)
             .context("Recovery incomplete. Check files. Without a running desktop use rice-manager recover --files-only")?;
         self.finish(&pending.state)?;
         if files_only {
@@ -391,7 +415,7 @@ impl Store {
         };
         write(&self.root.join("pending.json"), &pending)?;
         if let Err(error) = self.execute(&next, &pending.rollback.target.effects, false) {
-            self.recover(false).with_context(|| {
+            self.rollback(false, Some(&next.files)).with_context(|| {
                 format!("{error:#}. Rollback incomplete. Run rice-manager recover")
             })?;
             return Err(error.context("Switch rolled back"));
