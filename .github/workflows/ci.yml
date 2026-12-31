@@ -84,6 +84,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y sway i3-wm xvfb dbus
+      - run: sudo apt-get update && sudo apt-get install -y sway i3-wm xvfb dbus grim scrot jq
       - run: cargo build --locked
       - run: timeout 90 dbus-run-session bash tests/headless.sh target/debug/rice-manager ${{ matrix.desktop }}

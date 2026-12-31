@@ -29,6 +29,10 @@ case "$wm" in
         done
         export SWAYSOCK=$sock
         test -n "$SWAYSOCK" || { cat "$root/sway.log"; exit 1; }
+        wayland=$(find "$XDG_RUNTIME_DIR" -type s -name 'wayland-*' -print -quit)
+        test -n "$wayland"
+        export WAYLAND_DISPLAY="${wayland##*/}"
+        capture=grim
         ipc=swaymsg
         ;;
     i3)
@@ -40,6 +44,7 @@ case "$wm" in
         i3 -c "$config" >"$root/i3.log" 2>&1 &
         pid=$!
         for i in {1..100};do i3-msg -t get_version >/dev/null 2>&1 && break; sleep .1;done
+        capture=scrot
         ipc=i3-msg
         ;;
     *) exit 2;;
@@ -51,6 +56,24 @@ printf 'font pango:monospace 10\nset $rice dark\n' > "$config"
 "$app" save Dark --wm generic "$wm/config"
 "$app" use Light
 "$ipc" -t get_config | grep -q 'rice base'
+# Exercise real screenshot tools with a test-only logind response. A private
+# PATH also ensures the i3 job selects the fallback when maim is installed.
+mkdir "$root/bin"
+ln -s "$(command -v "$capture")" "$root/bin/$capture"
+cat > "$root/bin/loginctl" <<'STUB'
+#!/bin/sh
+test "$1" = show-session && test "$4" = LockedHint || exit 1
+if test -f "$HOME/locked"; then echo yes; else echo no; fi
+STUB
+chmod 700 "$root/bin/loginctl"
+touch "$root/locked"
+if PATH="$root/bin" "$app" capture; then echo 'Captured while locked'; exit 1; fi
+rm "$root/locked"
+PATH="$root/bin" "$app" capture
+img=$("$app" catalog | jq -r '.items[] | select(.name=="Light") | .photo')
+test "$(od -An -tx1 -N8 "$img" | tr -d ' \n')" = 89504e470d0a1a0a
+"$app" clear-preview
+echo "$capture capture with simulated lock state passed"
 "$app" use Dark
 "$ipc" -t get_config | grep -q 'rice dark'
 "$app" undo
