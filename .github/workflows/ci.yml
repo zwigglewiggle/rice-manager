@@ -56,6 +56,21 @@ jobs:
             sh tests/arch-package.sh packaging/arch/*.pkg.tar.zst
           '
 
+      - name: Test the packaged binary with more desktops on a virtual display
+        run: |
+          pacman -S --noconfirm --needed dbus mesa libglvnd xorg-server-xvfb xorg-xprop maim qtile bspwm awesome niri
+          runuser -u builder -- bash -ec '
+            cd ~/project
+            mkdir -p build/installed
+            bsdtar -xf packaging/arch/rice-manager-[0-9]*.pkg.tar.zst -C build/installed
+            result=0
+            for wm in qtile bspwm awesome niri; do
+              echo "Testing $wm"
+              timeout 90 dbus-run-session bash tests/arch-desktop.sh build/installed/usr/bin/rice-manager "$wm" || result=1
+            done
+            exit "$result"
+          '
+
   headless:
     runs-on: ubuntu-latest
     timeout-minutes: 15
