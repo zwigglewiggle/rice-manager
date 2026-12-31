@@ -2,6 +2,7 @@
 //! covered values drive layer replacement and clear-overlay independently.
 use super::{Active, Change, Snapshot};
 use crate::{desktop::Desktop, store::Profile};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -13,6 +14,31 @@ pub struct Underlay {
 }
 
 impl Active {
+    pub fn validate_overlay(&self) -> Result<()> {
+        if let Some(layer) = &self.underlay {
+            ensure!(layer.profile.underlay.is_none(), "Nested overlay");
+            ensure!(
+                !layer.covered.is_empty()
+                    && layer
+                        .covered
+                        .keys()
+                        .chain(layer.profile.originals.keys())
+                        .all(|key| self.originals.contains_key(key))
+                    && self
+                        .originals
+                        .keys()
+                        .all(|key| layer.covered.contains_key(key)
+                            || layer.profile.originals.contains_key(key))
+                    && layer
+                        .local_edits
+                        .keys()
+                        .all(|key| layer.covered.contains_key(key)),
+                "Incomplete overlay"
+            );
+        }
+        Ok(())
+    }
+
     pub fn base_name(&self) -> Option<&str> {
         self.underlay.as_ref()?.profile.name.as_deref()
     }
@@ -62,16 +88,22 @@ impl Active {
     }
 
     // Only the second, persisted sample is suitable for future restoration.
-    pub(super) fn adopt(&mut self, old: &Active, before: &Snapshot, expected: &Snapshot) {
+    pub(super) fn adopt(
+        &mut self,
+        old: &Active,
+        before: &Snapshot,
+        expected: &Snapshot,
+    ) -> Result<()> {
         for (key, original) in &mut self.originals {
             *original = old
                 .originals
                 .get(key)
-                .unwrap_or_else(|| &before[key])
+                .or_else(|| before.get(key))
+                .context("Incomplete profile originals")?
                 .clone();
         }
         let Some(layer) = &mut self.underlay else {
-            return;
+            return Ok(());
         };
         for (key, covered) in &mut layer.covered {
             // On overlap, restore what lay under the first overlay, never
@@ -81,7 +113,10 @@ impl Active {
             {
                 (base, previous.local_edits.get(key))
             } else {
-                (&before[key], expected.get(key))
+                (
+                    before.get(key).context("Incomplete overlay snapshot")?,
+                    expected.get(key),
+                )
             };
             *covered = value.clone();
             if let Some(wanted) = wanted
@@ -91,6 +126,7 @@ impl Active {
                 layer.local_edits.insert(key.clone(), wanted.clone());
             }
         }
+        Ok(())
     }
 
     pub fn rename_reference(&mut self, old: &str, new: Option<&str>) -> bool {

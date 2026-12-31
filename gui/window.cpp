@@ -176,6 +176,26 @@ void Gallery::setup() {
             mutate(args, active);
     });
     toolsMenu->addAction(tr("Disable timer"), this, [this] { mutate({"schedule-off"}, active); });
+    auto integrity = toolsMenu->addAction(tr("Check integrity"), this, [this] {
+        invoke(
+            {"check", "--json"},
+            [this](const QByteArray &data) {
+                const auto info = QJsonDocument::fromJson(data).object();
+                if (!info["profiles"].isArray() || !info["backups"].isArray() ||
+                    !info["objects"].isDouble()) {
+                    handleError(tr("Invalid integrity report"));
+                    return;
+                }
+                Dialogs::report(
+                    this, tr("Integrity check"),
+                    tr("Verification complete.\n\nProfiles · %1\nBackups · %2\nStored objects · %3")
+                        .arg(info["profiles"].toArray().size())
+                        .arg(info["backups"].toArray().size())
+                        .arg(info["objects"].toInteger()));
+            },
+            true);
+    });
+    integrity->setObjectName("checkIntegrity");
     toolsMenu->addAction(tr("Diagnostics"), this, [this] {
         invoke(
             {"doctor"},

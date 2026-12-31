@@ -553,6 +553,18 @@
         <translation>Zeitplan deaktivieren</translation>
     </message>
     <message>
+        <source>Check integrity</source>
+        <translation>Integrität prüfen</translation>
+    </message>
+    <message>
+        <source>Invalid integrity report</source>
+        <translation>Ungültiger Prüfbericht</translation>
+    </message>
+    <message>
+        <source>Integrity check</source>
+        <translation>Integritätsprüfung</translation>
+    </message>
+    <message>
         <source>Diagnostics</source>
         <translation>Diagnose</translation>
     </message>
@@ -583,6 +595,18 @@
     <message>
         <source>Community</source>
         <translation>Community</translation>
+    </message>
+    <message>
+        <source>Verification complete.
+
+Profiles · %1
+Backups · %2
+Stored objects · %3</source>
+        <translation>Prüfung abgeschlossen.
+
+Profile · %1
+Sicherungen · %2
+Gespeicherte Objekte · %3</translation>
     </message>
     <message>
         <source>Invalid migration preview</source>

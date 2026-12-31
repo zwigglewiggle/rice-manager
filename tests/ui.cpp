@@ -144,6 +144,23 @@ class UiTest : public QObject {
         QVERIFY(!clear->isEnabled());
         timer.stop();
 
+        auto check = w.findChild<QAction *>("checkIntegrity");
+        QVERIFY(check);
+        QString integrity;
+        QTimer readReport;
+        connect(&readReport, &QTimer::timeout, &w, [&]() {
+            auto modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!modal)
+                return;
+            if (auto info = modal->findChild<QPlainTextEdit *>())
+                integrity = info->toPlainText();
+            modal->accept();
+        });
+        readReport.start(20);
+        check->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(!integrity.isEmpty(), 3000);
+        readReport.stop();
+        QVERIFY(integrity.contains("Profiles · 3") && integrity.contains("Backups · 0"));
         for (auto *button : w.findChildren<QPushButton *>()) {
             if (button->accessibleName() == "Community") {
                 button->click();

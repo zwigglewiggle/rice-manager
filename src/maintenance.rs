@@ -1,13 +1,13 @@
 //! Atomic single-file replacements with a replayable metadata batch for rename,
 //! migration and deletion. The exclusive store lock covers the entire batch.
 use crate::{
-    store::{Profile, Store, read, write},
-    transaction::{Change, Snapshot, State, Switch, references},
+    store::{Store, read, write},
+    transaction::{Change, Snapshot, Switch},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::{self, File},
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
@@ -279,27 +279,7 @@ impl Store {
         if prune {
             self.idle()?;
         }
-        let mut marked = BTreeSet::new();
-        for name in self.names()? {
-            let p: Profile = self.load(&name, true)?;
-            references(&serde_json::to_value(p)?, &mut marked);
-        }
-        let state: State = self.state()?;
-        references(&serde_json::to_value(state)?, &mut marked);
-        for id in self.backup_names()? {
-            references(&serde_json::to_value(self.read_backup(&id)?)?, &mut marked);
-        }
-        for file in [
-            "pending.json",
-            "maintenance.json",
-            "vim.json",
-            "swaybg.json",
-        ] {
-            let path = self.root.join(file);
-            if path.try_exists()? {
-                references(&read(&path)?, &mut marked);
-            }
-        }
+        let marked = self.verified_references()?;
         let mut objects = vec![];
         let mut bytes = 0;
         let dir = self.root.join("objects");

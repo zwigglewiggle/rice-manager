@@ -97,11 +97,11 @@ pub struct State {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Pending {
-    state: State,
-    rollback: Change,
+pub(crate) struct Pending {
+    pub state: State,
+    pub rollback: Change,
     #[serde(default)]
-    attempted: Effects,
+    pub attempted: Effects,
 }
 
 pub enum Switch {
@@ -119,6 +119,7 @@ impl Store {
             return Ok(State::default());
         }
         let mut state: State = read(&path)?;
+        state.active.validate_overlay()?;
         // v1 did not distinguish profile type from session ownership.
         if state.active.name.is_some()
             && state.expected.is_empty()
@@ -242,7 +243,7 @@ impl Store {
                 ..rollback.clone()
             })?;
         }
-        self.execute(rollback,&pending.attempted,files_only)
+        self.execute(rollback, &pending.attempted, files_only)
             .context("Recovery incomplete. Check files. Without a running desktop use rice-manager recover --files-only")?;
         self.finish(&pending.state)?;
         if files_only {
@@ -346,6 +347,7 @@ impl Store {
         {
             next.target.session_wm = next.reload;
         }
+        next.target.validate_overlay()?;
         for hash in next.target.effects.assets() {
             self.bytes(hash)?;
         }
@@ -451,7 +453,7 @@ impl Store {
             "Files changed during preflight. Review the plan again."
         );
         if profile_switch {
-            next.target.adopt(active, &before, &expected);
+            next.target.adopt(active, &before, &expected)?;
         }
         let mut rollback = Change {
             target: active.clone(),

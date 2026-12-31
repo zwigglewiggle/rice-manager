@@ -209,3 +209,24 @@ fn clear_restores_the_original_desktop_binding() {
     assert_eq!(h.json(&["plan", "B", "--json"])["reload"], "generic");
     h.ok(&["reset"]);
 }
+
+#[test]
+fn incomplete_overlay_metadata_cannot_cause_a_panic_or_change_files() {
+    let h = Home::new();
+    h.pair();
+    h.file("accent", "green");
+    h.ok(&["save", "Tint", "--overlay", "accent"]);
+    h.ok(&["use", "Tint"]);
+    let path = h.store("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state["active"]["originals"]
+        .as_object_mut()
+        .unwrap()
+        .remove("theme");
+    fs::write(&path, state.to_string()).unwrap();
+    let message = h.fail(&["use", "Tint"]);
+    assert!(message.contains("Incomplete overlay"), "{message}");
+    h.fail(&["reset"]);
+    assert_eq!(h.read("theme"), "A");
+    assert_eq!(h.read("accent"), "green");
+}

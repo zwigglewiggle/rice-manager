@@ -1,6 +1,7 @@
 mod bundle;
 mod desktop;
 mod hypr;
+mod integrity;
 mod maintenance;
 mod process;
 mod profiles;
@@ -113,6 +114,7 @@ enum Action {
         #[arg(long)]
         force: bool,
     },
+    /// Verify a profile or the whole store, including backups and recovery data.
     Check {
         name: Option<String>,
     },
@@ -421,15 +423,7 @@ fn main() -> Result<()> {
             data["backends"] = json!(Backend::value_variants());
             println!("{data}");
         }
-        Check { name } => {
-            for n in match name {
-                Some(n) => vec![n],
-                None => store.names()?,
-            } {
-                store.load(&n, true)?;
-                println!("{n} OK");
-            }
-        }
+        Check { name } => store.check(name, structured)?,
         Save {
             name,
             wm,

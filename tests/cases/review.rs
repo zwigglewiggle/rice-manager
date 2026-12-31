@@ -384,3 +384,56 @@ fn reset_before_migration_preserves_an_existing_native_undo() {
     let hash = backup["files"]["theme"]["hash"].as_str().unwrap();
     assert_eq!(fs::read(h.store("objects").join(hash)).unwrap(), b"A");
 }
+
+#[test]
+fn verify_all_references_before_pruning_or_reporting_integrity() {
+    let h = Home::new();
+    h.pair();
+    h.file("theme", "backup-only");
+    h.ok(&["backup", "Saved"]);
+    h.file("theme", "A");
+    h.ok(&["use", "B"]);
+    h.ok(&["reset"]);
+    let backup: Value =
+        serde_json::from_slice(&fs::read(h.store("backups/Saved.json")).unwrap()).unwrap();
+    let hash = backup["files"]["theme"]["hash"].as_str().unwrap();
+    let object = h.store("objects").join(hash);
+    let orphan = h.store("objects").join("f".repeat(64));
+    fs::write(&orphan, "orphan").unwrap();
+    fs::write(&object, "corrupt").unwrap();
+    h.ok(&["check", "A"]);
+    assert!(h.fail(&["check"]).contains("Saved"));
+    h.fail(&["gc", "--prune"]);
+    assert!(
+        orphan.exists(),
+        "cleanup started before the entire store was verified"
+    );
+    fs::write(object, "backup-only").unwrap();
+    let report = h.json(&["check", "--json"]);
+    assert_eq!(report["profiles"], json!(["A", "B"]));
+    assert_eq!(report["backups"], json!(["Saved"]));
+    assert!(report["objects"].as_u64().unwrap() >= 4);
+    h.ok(&["gc", "--prune"]);
+    assert!(!orphan.exists());
+}
+
+#[test]
+fn integrity_covers_underlay_and_undo_but_not_hexadecimal_profile_names() {
+    let h = Home::new();
+    let hex = "f".repeat(64);
+    h.file("theme", "before");
+    h.ok(&["save", &hex, "theme"]);
+    h.file("accent", "over");
+    h.ok(&["save", "Tint", "--overlay", "accent"]);
+    h.file("theme", "outside");
+    h.ok(&["use", &hex]);
+    h.ok(&["use", "Tint"]);
+    let data: Value = serde_json::from_slice(&fs::read(h.store("state.json")).unwrap()).unwrap();
+    let hash = data["active"]["underlay"]["profile"]["originals"]["theme"]["hash"]
+        .as_str()
+        .unwrap();
+    h.ok(&["check"]);
+    fs::write(h.store("objects").join(hash), "corrupt").unwrap();
+    h.fail(&["check"]);
+    h.fail(&["gc", "--prune"]);
+}
