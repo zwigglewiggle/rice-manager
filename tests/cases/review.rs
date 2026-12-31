@@ -437,3 +437,65 @@ fn integrity_covers_underlay_and_undo_but_not_hexadecimal_profile_names() {
     h.fail(&["check"]);
     h.fail(&["gc", "--prune"]);
 }
+
+#[test]
+fn timer_switches_once_per_period_and_respects_a_manual_choice() {
+    let h = Home::new();
+    h.pair();
+    h.stub("systemctl", "exit 0");
+    h.stub(
+        "loginctl",
+        r#"case "$*" in *Display*) echo 42;; *Active*) echo yes;; *LockedHint*) echo no;; esac"#,
+    );
+    let schedule = ["schedule", "--day", "A", "--night", "B"];
+    h.ok(&schedule);
+    h.ok(&["use", "A"]);
+    h.ok(&["tick"]);
+    let due = h.read("theme");
+    let other = if due == "A" { "B" } else { "A" };
+    h.ok(&["use", other]);
+    h.ok(&["tick"]);
+    assert_eq!(h.read("theme"), other, "timer overrode a manual switch");
+    // Renaming keeps the handled period. A new schedule applies immediately.
+    h.ok(&["rename", &due, "Renamed"]);
+    h.ok(&["tick"]);
+    assert_eq!(h.read("theme"), other);
+    h.ok(&["rename", "Renamed", &due]);
+    h.ok(&schedule);
+    h.ok(&["tick"]);
+    assert_eq!(h.read("theme"), due);
+}
+
+#[test]
+fn inspect_flags_indirect_commands_in_known_configurations() {
+    let h = Home::new();
+    let risky = [
+        ("git/config", "[alias]\nst = !demo"),
+        ("git/hooks.inc", "[core]\nhooksPath = /tmp/demo"),
+        ("kitty/kitty.conf", "map f1 launch demo"),
+        ("kitty/session.conf", "startup_session demo"),
+        ("kitty/watch.conf", "watcher demo"),
+        ("waybar/config", "{\"clock\": {\"on-click\": \"demo\"}}"),
+        (
+            "rofi/config.rasi",
+            "configuration { run-command: \"demo\"; }",
+        ),
+    ];
+    for (path, text) in risky {
+        h.file(path, text);
+    }
+    h.file("git/plain", "[user]\nname = demo");
+    h.file("kitty/theme.conf", "background #112233");
+    h.ok(&["save", "Risk", "git/", "kitty/", "waybar/", "rofi/"]);
+    h.ok(&["export", "Risk", "out"]);
+    let info = h.json(&["inspect", "out", "--json"]);
+    let files = info["files"].as_array().unwrap();
+    let warnings =
+        |path: &str| files.iter().find(|row| row["path"] == path).unwrap()["warnings"].to_string();
+    for (path, _) in risky {
+        assert!(warnings(path).contains("execution"), "{path}");
+    }
+    // Git has too many command keys for a missing warning to mean anything.
+    assert!(warnings("git/plain").contains("not assessed"));
+    assert_eq!(warnings("kitty/theme.conf"), "[]");
+}

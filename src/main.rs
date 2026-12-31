@@ -565,6 +565,7 @@ fn main() -> Result<()> {
                     night,
                     morning: day_at,
                     evening: night_at,
+                    handled: None,
                 }))?;
             } else {
                 let path = store.root.join("schedule.json");

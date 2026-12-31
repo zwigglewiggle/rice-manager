@@ -43,7 +43,7 @@ pub fn polkit() -> Result<String> {
         "lxqt-policykit-agent",
         "polkit-gnome-authentication-agent-1",
         "/usr/lib/polkit-kde-authentication-agent-1",
-        "/usr/lib/hyprpolkitagent",
+        "/usr/lib/hyprpolkitagent/hyprpolkitagent",
         "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1",
     ]
     .into_iter()

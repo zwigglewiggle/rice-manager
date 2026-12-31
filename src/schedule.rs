@@ -16,6 +16,10 @@ pub struct Plan {
     pub night: String,
     pub morning: String,
     pub evening: String,
+    // The last period in which a scheduled profile was active. The timer polls,
+    // so without this a manual switch would be reverted within minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handled: Option<String>,
 }
 
 fn valid_clock(time: &str) -> bool {
@@ -27,7 +31,8 @@ fn valid_clock(time: &str) -> bool {
         && &time[3..] < "60"
 }
 
-fn now() -> Result<String> {
+// Local calendar day and HH:MM.
+fn now() -> Result<(i64, String)> {
     // SAFETY: localtime_r writes one tm to an aligned stack value. Check its
     // return value before reading the output. No shared libc static buffer.
     unsafe {
@@ -37,8 +42,10 @@ fn now() -> Result<String> {
             !libc::localtime_r(&t, tm.as_mut_ptr()).is_null(),
             "Local clock unavailable"
         );
-        let tm = tm.assume_init();
-        Ok(format!("{:02}:{:02}", tm.tm_hour, tm.tm_min))
+        let mut tm = tm.assume_init();
+        let clock = format!("{:02}:{:02}", tm.tm_hour, tm.tm_min);
+        // Count local dates as if they were UTC, so DST cannot shift a day.
+        Ok((libc::timegm(&mut tm).div_euclid(86_400), clock))
     }
 }
 
@@ -58,6 +65,16 @@ impl Plan {
             &self.day
         } else {
             &self.night
+        }
+    }
+    // The night period continues past midnight under the date it began.
+    fn period(&self, day: i64, clock: &str) -> String {
+        if clock < self.morning.as_str() {
+            format!("{}-night", day - 1)
+        } else if clock < self.evening.as_str() {
+            format!("{day}-day")
+        } else {
+            format!("{day}-night")
         }
     }
 }
@@ -244,15 +261,22 @@ WantedBy=timers.target
         if !config.is_file() {
             return Ok(());
         }
-        let plan: Plan = read(&config)?;
+        let mut plan: Plan = read(&config)?;
         plan.validate()?;
         let state = self.state()?;
         let Some(current) = state.active.name.as_deref() else {
             return Ok(());
         };
-        let target = plan.target(&now()?);
-        if current == target || (current != plan.day && current != plan.night) {
+        let (day, clock) = now()?;
+        let target = plan.target(&clock).to_owned();
+        let period = plan.period(day, &clock);
+        if plan.handled.as_ref() == Some(&period) || (current != plan.day && current != plan.night)
+        {
             return Ok(());
+        }
+        if current == target {
+            plan.handled = Some(period);
+            return write(&config, &plan);
         }
         // SAFETY: geteuid has no preconditions or side effects.
         let uid = unsafe { libc::geteuid() }.to_string();
@@ -269,7 +293,7 @@ WantedBy=timers.target
         {
             return Ok(());
         }
-        let wm = self.load(target, false)?.wm;
+        let wm = self.load(&target, false)?.wm;
         let desktop = if wm == Desktop::Generic {
             state.active.session()
         } else {
@@ -305,7 +329,9 @@ WantedBy=timers.target
             // exec closes the store's O_CLOEXEC lock. Never mutate the process environment.
             return Err(child.exec().into());
         }
-        self.apply(Switch::Profile(target.into()), false, false, false)
+        self.apply(Switch::Profile(target), false, false, false)?;
+        plan.handled = Some(period);
+        write(&config, &plan)
     }
 }
 
@@ -319,6 +345,7 @@ mod tests {
             night: "b".into(),
             morning: "07:00".into(),
             evening: "20:00".into(),
+            handled: None,
         };
         assert!(p.validate().is_ok());
         for v in ["24:00", "23:60", "7:00", "é:90", "3a:12"] {
@@ -327,6 +354,9 @@ mod tests {
         assert_eq!(p.target("06:59"), "b");
         assert_eq!(p.target("07:00"), "a");
         assert_eq!(p.target("20:00"), "b");
-        assert!(valid_clock(&now().unwrap()));
+        assert_eq!(p.period(9, "06:59"), "8-night");
+        assert_eq!(p.period(8, "20:00"), "8-night");
+        assert_eq!(p.period(9, "07:00"), "9-day");
+        assert!(valid_clock(&now().unwrap().1));
     }
 }

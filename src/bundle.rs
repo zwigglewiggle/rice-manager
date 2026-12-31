@@ -265,21 +265,35 @@ impl Bundle {
                     let word = l.trim().split([' ', '\t', '=']).next().unwrap_or_default();
                     matches!(
                         word,
-                        "launch" | "pager" | "editor" | "sshcommand" | "command" | "shell"
-                    ) || [
-                        "exec",
-                        "spawn-at-startup",
-                        "spawn(",
-                        "os.system",
-                        "subprocess",
-                        "run-shell",
-                        "sh -c",
-                        "shell-command",
-                        "spawn ",
-                        "includeif",
-                    ]
-                    .iter()
-                    .any(|s| l.contains(s))
+                        "pager"
+                            | "editor"
+                            | "sshcommand"
+                            | "command"
+                            | "shell"
+                            | "startup_session"
+                            | "watcher"
+                    ) || l.split_whitespace().any(|w| w == "launch")
+                        || l.split_once('=').is_some_and(|(_, v)| {
+                            v.trim_start().trim_start_matches('"').starts_with('!')
+                        })
+                        || [
+                            "exec",
+                            "spawn-at-startup",
+                            "spawn(",
+                            "os.system",
+                            "subprocess",
+                            "run-shell",
+                            "sh -c",
+                            "shell-command",
+                            "spawn ",
+                            "includeif",
+                            "hookspath",
+                            "fsmonitor",
+                            "\"on-",
+                            "run-command",
+                        ]
+                        .iter()
+                        .any(|s| l.contains(s))
                 }) {
                     warnings.push("execution directive");
                 }
@@ -289,7 +303,7 @@ impl Bundle {
             if text.is_none()
                 || !matches!(
                     lower.split('/').next(),
-                    Some("kitty" | "waybar" | "rofi" | "hypr" | "sway" | "i3" | "niri" | "git")
+                    Some("kitty" | "waybar" | "rofi" | "hypr" | "sway" | "i3" | "niri")
                 )
             {
                 warnings.push("file type or path not assessed");
