@@ -15,6 +15,11 @@ env -i HOME="$root" PATH="$root/bin:/usr/bin:/bin" APP="$app" LANG=C.UTF-8 \
     dbus-run-session -- bash -euo pipefail <<'SESSION'
 cd "$HOME"
 command -v sway swaymsg grim qs waybar swaybg Hyprland jq
+# Arch ships Sway with file capabilities unavailable in an unprivileged
+# container. A private plain executable needs none for a headless output.
+install -m 0700 /usr/bin/sway "$HOME/bin/sway"
+hash -r
+trap 'echo "Wayland session check failed at line $LINENO" >&2' ERR
 old=$XDG_DATA_HOME/rice
 store=$XDG_DATA_HOME/rice-manager
 cleanup() {
@@ -145,19 +150,23 @@ wait_bar() {
     echo "Unexpected bar or wallpaper: $(pixel 600,12) $(pixel 600,300)" >&2
     return 1
 }
+echo 'Checking initial Quickshell IPC and live reload'
 qs -n -d -c ii >qs.log 2>&1
 wait_shell Original
 "$APP" migrate
 "$APP" use Reload
 wait_shell Reload
+echo 'Checking the locked-session guard'
 touch locked
 if "$APP" use Bar >denied.log 2>&1; then echo 'Switch accepted while locked'; exit 1; fi
 grep -q 'Unlock the session first' denied.log
 rm locked
+echo 'Checking the rendered panel and wallpaper'
 wait_shell Reload
 "$APP" use Bar
 wait_bar
 grep -q 'profile Bar' .config/hypr/hyprlock.conf
+echo 'Checking the return to Quickshell'
 "$APP" undo
 wait_shell Reload
 grep -q 'profile Reload' .config/hypr/hyprlock.conf
