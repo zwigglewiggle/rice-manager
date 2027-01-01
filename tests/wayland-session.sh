@@ -101,7 +101,7 @@ done
 test -n "$socket"
 export WAYLAND_DISPLAY=${socket##*/} HYPRLAND_INSTANCE_SIGNATURE=fixture XDG_SESSION_ID=fixture
 export SWAYSOCK
-swaymsg -r -t get_outputs | jq -e 'length == 1' > /dev/null
+first=$(swaymsg -r -t get_outputs | jq -er 'select(length == 1) | .[0].name')
 
 for profile in Original Reload Bar; do
     (
@@ -141,6 +141,7 @@ QML
 done
 cp -a "$old/profiles/Original/home/." "$HOME"
 echo '"Original"' >"$old/current.json"
+echo '-- Local displays' >.config/hypr/monitors.lua
 
 wait_shell() {
     for i in {1..40}; do
@@ -154,11 +155,16 @@ pixel() {
     grim -t ppm -g "$1 1x1" - | tail -c 3 | od -An -tx1 | tr -d ' \n'
 }
 wait_bar() {
+    local x y bar wall
+    read -r x y < <(swaymsg -r -t get_outputs |
+        jq -r --arg name "$1" '.[] | select(.active and .name == $name) | [.rect.x, .rect.y] | @tsv')
+    bar="$((x+600)),$((y+12))"
+    wall="$((x+600)),$((y+300))"
     for i in {1..40}; do
-        if [[ $(pixel 600,12) == 195c42 && $(pixel 600,300) == 123456 ]]; then return; fi
+        if [[ $(pixel "$bar") == 195c42 && $(pixel "$wall") == 123456 ]]; then return; fi
         sleep .1
     done
-    echo "Unexpected bar or wallpaper: $(pixel 600,12) $(pixel 600,300)" >&2
+    echo "Unexpected bar or wallpaper on $1: $(pixel "$bar") $(pixel "$wall")" >&2
     return 1
 }
 echo 'Checking initial Quickshell IPC and live reload'
@@ -176,7 +182,12 @@ rm locked
 echo 'Checking the rendered panel and wallpaper'
 wait_shell Reload
 "$APP" use Bar
-wait_bar
+wait_bar "$first"
+echo 'Adding a second headless output with the panel already running'
+swaymsg -q create_output
+second=$(swaymsg -r -t get_outputs | jq -er --arg first "$first" '.[] | select(.active and .name != $first) | .name')
+wait_bar "$second"
+wait_bar "$first"
 if kill -0 "$first_shell" 2>/dev/null; then
     echo 'Original Quickshell process still running' >&2
     exit 1
@@ -191,10 +202,14 @@ grep -q 'profile Reload' .config/hypr/hyprlock.conf
 wait_shell Original
 echo 'Repeating with the Quickshell instance started by the manager'
 "$APP" use Bar
-wait_bar
+wait_bar "$first"
+wait_bar "$second"
+swaymsg -q output "$second" disable
+wait_bar "$first"
 "$APP" undo
 wait_shell Original
 "$APP" check
+grep -qx -- '-- Local displays' .config/hypr/monitors.lua
 test ! -e "$store/pending.json"
 echo "Quickshell reload, lock guard, Waybar, swaybg, undo and reset passed."
 SESSION

@@ -51,8 +51,8 @@ checks file round trips under bspwm and Awesome, runs the Hyprland Lua
 parser with simulated IPC, and verifies the user units with systemd. The
 migration guide test uses temporary homes and stubs the install commands.
 The Wayland session test starts a private bus and a headless Sway output.
-It checks real Quickshell IPC and pixels from Waybar and swaybg. It uses
-stub responses for Hyprland IPC, logind and the user service manager. It
+It checks real Quickshell IPC and pixels from Waybar and swaybg before
+and after adding a second virtual output. It uses stub responses for Hyprland IPC, logind and the user service manager. It
 does not lock the screen. Run these checks with the corresponding tools
 installed.
 

@@ -42,10 +42,14 @@ fn valid_clock(time: &str) -> bool {
 
 // Local calendar day and HH:MM.
 fn now() -> Result<(i64, String)> {
+    // SAFETY: time accepts a null output pointer.
+    local_clock(unsafe { libc::time(std::ptr::null_mut()) })
+}
+
+fn local_clock(t: libc::time_t) -> Result<(i64, String)> {
     // SAFETY: localtime_r writes one tm to an aligned stack value. Check its
     // return value before reading the output. No shared libc static buffer.
     unsafe {
-        let t = libc::time(std::ptr::null_mut());
         let mut tm = std::mem::MaybeUninit::uninit();
         ensure!(
             !libc::localtime_r(&t, tm.as_mut_ptr()).is_null(),
@@ -395,6 +399,49 @@ WantedBy=timers.target
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn daylight_saving() {
+        // Use a private process so TZ cannot affect other tests. The rules
+        // reproduce the 2027 transitions in central Europe without tzdata.
+        const ZONE: &str = "CET-1CEST,M3.5.0/2,M10.5.0/3";
+        if env::var("TZ").as_deref() != Ok(ZONE) {
+            let child = Command::new(env::current_exe().unwrap())
+                .env("TZ", ZONE)
+                .args(["--exact", "schedule::tests::daylight_saving"])
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stdout)
+            );
+            assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+            return;
+        }
+        let mut plan = Plan::new("A".into(), "B".into(), "02:30".into(), "20:00".into());
+        // At 01:00 UTC on March 28, the entire 02:00 hour is skipped.
+        let spring = 1_806_195_600;
+        let (day, before) = local_clock(spring - 1).unwrap();
+        assert_eq!(before, "01:59");
+        assert_eq!(local_clock(spring).unwrap(), (day, "03:00".into()));
+        plan.handled = Some(plan.period(day, &before));
+        assert!(!plan.completed(day, "03:00"));
+        assert_eq!(plan.target("03:00"), "A");
+        // On October 31 the 02:00 hour returns. It must not open another
+        // night period or undo a choice made during the first 02:30.
+        let autumn = 1_824_944_400;
+        let (day, first) = local_clock(autumn - 1800).unwrap();
+        assert_eq!(first, "02:30");
+        plan.handled = Some(plan.period(day, &first));
+        for (elapsed, expected) in [(0, "02:00"), (1800, "02:30"), (3600, "03:00")] {
+            let (date, time) = local_clock(autumn + elapsed).unwrap();
+            assert_eq!(date, day);
+            assert_eq!(time, expected);
+            assert!(plan.completed(date, &time));
+        }
+        assert!(!plan.completed(day, "20:00"));
+    }
+
     #[test]
     fn clock_edges() {
         let p = Plan {

@@ -37,7 +37,15 @@ systemctl --user show --property=Version
 # Use a local hour near noon for the CLI and the service, away from both
 # calendar transitions. This leaves the runner's system clock alone.
 export TZ="UTC$((10#$(date -u +%H) - 12))"
-systemctl --user set-environment "PATH=$HOME/bin:/usr/bin:/bin" "TZ=$TZ"
+# Some hosted images set the runner's XDG_RUNTIME_DIR globally
+# (actions/runner-images#14649). Keep these settings local to this test user.
+systemctl --user show-environment | grep '^XDG_RUNTIME_DIR=' || true
+systemctl --user set-environment "PATH=$HOME/bin:/usr/bin:/bin" "TZ=$TZ" \
+    "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS"
+systemd-run --user --wait --collect --pipe --expand-environment=no -- /bin/sh -ec '
+    test "$XDG_RUNTIME_DIR" = "/run/user/$(id -u)"
+    systemctl --user show --property=Version
+'
 trap 'echo "Timer check failed at line $LINENO" >&2; journalctl --user -u "$service" --no-pager -n 40 || true' ERR
 for profile in Day Night; do
     echo "$profile" >.config/theme
