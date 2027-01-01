@@ -448,8 +448,10 @@ fn timer_switches_once_per_period_and_respects_a_manual_choice() {
         r#"case "$*" in *Display*) echo 42;; *Active*) echo yes;; *LockedHint*) echo no;; esac"#,
     );
     let schedule = ["schedule", "--day", "A", "--night", "B"];
-    h.ok(&schedule);
+    // Select the starting profile before enabling the timer. A selection
+    // after setup is an explicit override, even before the first tick.
     h.ok(&["use", "A"]);
+    h.ok(&schedule);
     h.ok(&["tick"]);
     let due = h.read("theme");
     let other = if due == "A" { "B" } else { "A" };

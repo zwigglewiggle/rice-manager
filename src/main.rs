@@ -14,9 +14,9 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use desktop::Desktop;
 use reload::{App, Backend};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{env, fs, os::unix::process::CommandExt, path::PathBuf, process::Command};
-use store::{Profile, Store, read};
+use store::{Profile, Store};
 use transaction::Switch;
 
 #[derive(Parser)]
@@ -106,10 +106,12 @@ enum Action {
     Doctor,
     List,
     Catalog,
+    /// Cycle to the next compatible base profile, skipping overlays.
     Next {
         #[arg(long)]
         force: bool,
     },
+    /// Cycle to the previous compatible base profile, skipping overlays.
     Prev {
         #[arg(long)]
         force: bool,
@@ -311,6 +313,16 @@ fn main() -> Result<()> {
             | Schedule { day: None, .. }
             | SessionReady
     );
+    let manual_switch = matches!(
+        action,
+        Use { .. }
+            | Next { .. }
+            | Prev { .. }
+            | Undo { .. }
+            | ClearOverlay { .. }
+            | Restore { .. }
+            | Reset { .. }
+    );
     let store = Store::open(readonly)?;
     if !readonly && !matches!(action, Recover { .. }) {
         store.idle()?;
@@ -494,18 +506,8 @@ fn main() -> Result<()> {
             store.apply(switch, true, false, structured)?;
         }
         Next { force } | Prev { force } => {
-            let names = store.names()?;
-            ensure!(!names.is_empty(), "No profiles");
-            let active = store.state()?.active.name;
-            let forward = matches!(action, Next { .. });
-            let n = names.len();
-            let index = match names.iter().position(|name| Some(name) == active.as_ref()) {
-                Some(i) if forward => (i + 1) % n,
-                Some(i) => (i + n - 1) % n,
-                None if forward => 0,
-                None => n - 1,
-            };
-            store.apply(Switch::Profile(names[index].clone()), false, force, false)?;
+            let name = store.cycle_target(matches!(action, Next { .. }))?;
+            store.apply(Switch::Profile(name), false, force, false)?;
         }
         Use {
             name,
@@ -560,19 +562,20 @@ fn main() -> Result<()> {
             night_at,
         } => {
             if let (Some(day), Some(night)) = (day, night) {
-                store.schedule(Some(schedule::Plan {
-                    day,
-                    night,
-                    morning: day_at,
-                    evening: night_at,
-                    handled: None,
-                }))?;
-            } else {
-                let path = store.root.join("schedule.json");
-                if path.exists() {
-                    println!("{}", read::<Value>(&path)?);
+                store.schedule(Some(schedule::Plan::new(day, night, day_at, night_at)))?;
+                if structured {
+                    println!("{}", store.schedule_report(&store.state()?, None));
                 } else {
+                    println!(
+                        "Timer enabled. Add rice-manager session-ready to your desktop's autostart to refresh the session at login."
+                    );
+                }
+            } else {
+                let info = store.schedule_report(&store.state()?, None);
+                if info.is_null() && !structured {
                     println!("Disabled");
+                } else {
+                    println!("{info}");
                 }
             }
         }
@@ -580,6 +583,9 @@ fn main() -> Result<()> {
         SessionReady => store.session_ready()?,
         Tick => store.tick()?,
         Menu { .. } | Detect => unreachable!(),
+    }
+    if manual_switch && let Err(error) = store.record_manual_choice() {
+        eprintln!("Profile changed, but the timer could not record your choice: {error:#}");
     }
     Ok(())
 }

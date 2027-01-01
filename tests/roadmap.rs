@@ -464,3 +464,6 @@ mod review;
 
 #[path = "cases/overlays.rs"]
 mod overlays;
+
+#[path = "cases/schedule.rs"]
+mod scheduled;

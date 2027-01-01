@@ -95,6 +95,35 @@ fn text_change(old: &[u8], new: &[u8]) -> Option<String> {
 }
 
 impl Store {
+    pub fn cycle_target(&self, forward: bool) -> Result<String> {
+        let active = self.state()?.active;
+        let current = if active.underlay.is_some() {
+            active.base_name()
+        } else {
+            active.name.as_deref()
+        };
+        let session = match active.session() {
+            Desktop::Generic => Desktop::detect(),
+            wm => wm,
+        };
+        let mut names = self.names()?;
+        if !forward {
+            names.reverse();
+        }
+        if let Some(index) = names.iter().position(|name| Some(name.as_str()) == current) {
+            names.rotate_left(index + 1);
+        }
+        for name in names {
+            let profile = self.load(&name, false)?;
+            if !profile.overlay && (profile.wm == Desktop::Generic || profile.wm == session) {
+                return Ok(name);
+            }
+        }
+        anyhow::bail!(
+            "No compatible base profile for this session. Choose an overlay with rice-manager use NAME."
+        )
+    }
+
     fn walk(&self, p: &Profile, dir: &str, keys: &mut BTreeSet<String>) -> Result<()> {
         if excluded(p, dir) {
             return Ok(());

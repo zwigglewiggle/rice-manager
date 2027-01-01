@@ -9,6 +9,7 @@ license=('MIT')
 depends=('glibc' 'libgcc' 'coreutils')
 makedepends=('cargo')
 optdepends=('rsync: import Hyprland component trees'
+            'libnotify: notify when edits pause the timer'
             'grim: Wayland screenshots'
             'maim: X11 screenshots'
             'procps-ng: refresh Waybar and Kitty'

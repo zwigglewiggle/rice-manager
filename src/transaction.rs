@@ -11,6 +11,7 @@ use overlay::Underlay;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs::{self, File},
 };
@@ -104,6 +105,23 @@ pub(crate) struct Pending {
     pub attempted: Effects,
 }
 
+// A scheduled switch may pause on this condition. Other errors must still
+// propagate to the caller, including preflight and rollback failures.
+#[derive(Debug)]
+pub struct LocalChanges(pub Vec<String>);
+
+impl std::fmt::Display for LocalChanges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Local changes: {}\nUse rice-manager diff, update, backup or --force (creates a rescue backup).",
+            self.0.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for LocalChanges {}
+
 pub enum Switch {
     Profile(String),
     Reset,
@@ -129,6 +147,24 @@ impl Store {
             state.active.session_wm = last.reload;
         }
         Ok(state)
+    }
+
+    // Older stores did not persist expected values separately. Use the same
+    // baseline for automatic retries, read-only plans and manual switches.
+    pub fn expected_snapshot<'a>(&self, state: &'a State) -> Result<Cow<'a, Snapshot>> {
+        if state.expected.is_empty()
+            && let Some(name) = &state.active.name
+        {
+            let profile = self.load(name, false)?;
+            return Ok(Cow::Owned(
+                profile
+                    .files
+                    .into_iter()
+                    .map(|(key, blob)| (key, Some(blob)))
+                    .collect(),
+            ));
+        }
+        Ok(Cow::Borrowed(&state.expected))
     }
 
     pub fn idle(&self) -> Result<()> {
@@ -381,13 +417,7 @@ impl Store {
         }
         missing.sort();
         missing.dedup();
-        let mut expected = state.expected.clone();
-        if let Some(name) = &active.name
-            && expected.is_empty()
-        {
-            let p = self.load(name, false)?;
-            expected.extend(p.files.into_iter().map(|(k, b)| (k, Some(b))));
-        }
+        let expected = self.expected_snapshot(&state)?.into_owned();
         let live = self.sample(&next.files, false, links)?;
         let mut dirty = vec![];
         let mut rows = vec![];
@@ -401,7 +431,12 @@ impl Store {
             let status = crate::profiles::status(now, target);
             rows.push(json!({"path":key,"status":status,"dirty":changed,"executable":target.as_ref().is_some_and(|b|b.mode&0o111!=0)}));
         }
-        let id = crate::store::digest(&serde_json::to_vec(&(&state, &next, &live))?);
+        let schedule = if plan || reviewed.is_some() {
+            self.schedule_report(&state, Some(&next.target))
+        } else {
+            Value::Null
+        };
+        let id = crate::store::digest(&serde_json::to_vec(&(&state, &next, &live, &schedule))?);
         ensure!(
             reviewed.is_none_or(|approved| approved == id),
             "Files or profile changed since review. Open the plan again."
@@ -409,7 +444,7 @@ impl Store {
         let report = json!({"id":id,"name":next.target.name,"reload":next.reload,"mode":next.reload.description(),
             "missing":missing,"dirty":dirty,"files":rows,"full":next.session_change() && next.target.effects.stack.is_some(),
             "overlay":next.target.underlay.is_some(),"base_profile":next.target.base_name(),
-            "apps":next.target.effects.apps,"wallpaper":next.target.effects.backend});
+            "schedule":schedule,"apps":next.target.effects.apps,"wallpaper":next.target.effects.backend});
         if plan {
             if json_output {
                 println!("{report}");
@@ -419,6 +454,9 @@ impl Store {
                         "Overlay on {}",
                         next.target.base_name().unwrap_or("the current files")
                     );
+                }
+                if let Some(hint) = schedule["hint"].as_str() {
+                    println!("{hint}");
                 }
                 for row in &rows {
                     println!(
@@ -440,11 +478,9 @@ impl Store {
             }
             return Ok(());
         }
-        ensure!(
-            dirty.is_empty() || force,
-            "Local changes: {}\nUse rice-manager diff, update, backup or --force (creates a rescue backup).",
-            dirty.join(", ")
-        );
+        if !dirty.is_empty() && !force {
+            return Err(LocalChanges(dirty.into_iter().map(str::to_owned).collect()).into());
+        }
         ensure!(missing.is_empty(), "Missing: {missing:?}");
         self.preflight(&next, &active.effects)?;
         let before = self.sample(&next.files, true, links)?;

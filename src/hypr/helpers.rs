@@ -37,6 +37,10 @@ pub fn polkit() -> Result<String> {
     if let Some(path) = override_path("RICE_POLKIT_AGENT")? {
         return Ok(path);
     }
+    find_polkit(|app| executable(app).is_some())
+}
+
+fn find_polkit(available: impl Fn(&str) -> bool) -> Result<String> {
     [
         "polkit-kde-authentication-agent-1",
         "hyprpolkitagent",
@@ -47,7 +51,23 @@ pub fn polkit() -> Result<String> {
         "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1",
     ]
     .into_iter()
-    .find(|app| executable(app).is_some())
+    .find(|app| available(app))
     .map(str::to_owned)
     .context("No polkit agent found. Set RICE_POLKIT_AGENT to the installed executable.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polkit_falls_back_to_the_arch_executable_and_prefers_path() {
+        let arch = "/usr/lib/hyprpolkitagent/hyprpolkitagent";
+        assert_eq!(find_polkit(|p| p == arch).unwrap(), arch);
+        assert_eq!(
+            find_polkit(|p| p == arch || p == "hyprpolkitagent").unwrap(),
+            "hyprpolkitagent"
+        );
+        assert!(find_polkit(|_| false).is_err());
+    }
 }

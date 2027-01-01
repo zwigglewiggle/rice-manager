@@ -1,16 +1,23 @@
 //! Opt-in per-user scheduling. The same dirty and session checks apply to tick.
+mod status;
 use crate::{
     desktop::Desktop,
     maintenance::Batch,
     process::run as cmd,
     store::{Store, atomic, read, write},
-    transaction::Switch,
+    transaction::{LocalChanges, Switch},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{env, fs, os::unix::process::CommandExt, process::Command};
 
 #[derive(Serialize, Deserialize)]
+struct Blocked {
+    period: String,
+    paths: Vec<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
 pub struct Plan {
     pub day: String,
     pub night: String,
@@ -19,7 +26,9 @@ pub struct Plan {
     // The last period in which a scheduled profile was active. The timer polls,
     // so without this a manual switch would be reverted within minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handled: Option<String>,
+    handled: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blocked: Option<Blocked>,
 }
 
 fn valid_clock(time: &str) -> bool {
@@ -60,6 +69,20 @@ impl Plan {
         );
         Ok(())
     }
+    pub fn new(day: String, night: String, morning: String, evening: String) -> Self {
+        Self {
+            day,
+            night,
+            morning,
+            evening,
+            ..Self::default()
+        }
+    }
+
+    fn includes(&self, name: Option<&str>) -> bool {
+        name.is_some_and(|s| s == self.day || s == self.night)
+    }
+
     fn target(&self, clock: &str) -> &str {
         if clock >= self.morning.as_str() && clock < self.evening.as_str() {
             &self.day
@@ -67,6 +90,16 @@ impl Plan {
             &self.night
         }
     }
+    // When the clock repeats an hour after a transition, never go back to
+    // a period we already left. A new local date still advances normally.
+    fn completed(&self, day: i64, clock: &str) -> bool {
+        self.handled.as_deref().is_some_and(|last| {
+            last == self.period(day, clock)
+                || last == format!("{day}-night")
+                || (clock < self.morning.as_str() && last == format!("{day}-day"))
+        })
+    }
+
     // The night period continues past midnight under the date it began.
     fn period(&self, day: i64, clock: &str) -> String {
         if clock < self.morning.as_str() {
@@ -131,11 +164,7 @@ impl Store {
         if !self.root.join("schedule.json").is_file() {
             return Ok(());
         }
-        let service = self.target("systemd/user/rice-day-night.service")?;
-        if !service.try_exists()?
-            || !fs::read_to_string(service)?.starts_with(MARKER)
-            || system(&["is-enabled", TIMER]).is_err()
-        {
+        if !self.managed_timer()? || system(&["is-enabled", TIMER]).is_err() {
             return Ok(());
         }
         import_session()?;
@@ -270,13 +299,19 @@ WantedBy=timers.target
         let (day, clock) = now()?;
         let target = plan.target(&clock).to_owned();
         let period = plan.period(day, &clock);
-        if plan.handled.as_ref() == Some(&period) || (current != plan.day && current != plan.night)
-        {
+        if plan.completed(day, &clock) || !plan.includes(Some(current)) {
             return Ok(());
         }
         if current == target {
             plan.handled = Some(period);
+            plan.blocked = None;
             return write(&config, &plan);
+        }
+        let previous = plan.blocked.as_ref().filter(|b| b.period == period);
+        if let Some(block) = previous
+            && !self.unresolved_paths(block, &state)?.is_empty()
+        {
+            return Ok(());
         }
         // SAFETY: geteuid has no preconditions or side effects.
         let uid = unsafe { libc::geteuid() }.to_string();
@@ -329,8 +364,30 @@ WantedBy=timers.target
             // exec closes the store's O_CLOEXEC lock. Never mutate the process environment.
             return Err(child.exec().into());
         }
-        self.apply(Switch::Profile(target), false, false, false)?;
+        if let Err(error) = self.apply(Switch::Profile(target), false, false, false) {
+            let LocalChanges(paths) = error.downcast::<LocalChanges>()?;
+            let notify = previous.is_none();
+            plan.blocked = Some(Blocked { period, paths });
+            write(&config, &plan)?;
+            if notify {
+                let message = "Local edits paused the timer. Review rice-manager schedule and rice-manager diff.";
+                eprintln!("{message}");
+                // Notifications are optional. A missing daemon cannot turn a
+                // safe pause into a failing timer job. Never send file names.
+                if ["DISPLAY", "WAYLAND_DISPLAY"]
+                    .iter()
+                    .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()))
+                {
+                    let _ = crate::process::output(
+                        Command::new("notify-send").args(["Rice Manager", message]),
+                        std::time::Duration::from_secs(2),
+                    );
+                }
+            }
+            return Ok(());
+        }
         plan.handled = Some(period);
+        plan.blocked = None;
         write(&config, &plan)
     }
 }
@@ -345,7 +402,7 @@ mod tests {
             night: "b".into(),
             morning: "07:00".into(),
             evening: "20:00".into(),
-            handled: None,
+            ..Default::default()
         };
         assert!(p.validate().is_ok());
         for v in ["24:00", "23:60", "7:00", "é:90", "3a:12"] {

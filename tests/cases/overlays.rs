@@ -230,3 +230,68 @@ fn incomplete_overlay_metadata_cannot_cause_a_panic_or_change_files() {
     assert_eq!(h.read("theme"), "A");
     assert_eq!(h.read("accent"), "green");
 }
+
+#[test]
+fn cycling_skips_overlays_and_starts_at_the_underlying_profile() {
+    let h = Home::new();
+    h.pair();
+    h.file("accent", "green");
+    for name in ["ATint", "ZTint"] {
+        h.ok(&["save", name, "--overlay", "accent"]);
+    }
+    h.file("accent", "original");
+    for (command, expected) in [("next", "B"), ("prev", "A")] {
+        h.ok(&[command]);
+        assert_eq!(h.read("theme"), expected);
+        assert_eq!(h.read("accent"), "original");
+    }
+    h.ok(&["use", "ZTint"]);
+    h.ok(&["next"]);
+    assert_eq!(h.read("theme"), "B");
+    assert_eq!(h.read("accent"), "original");
+    h.ok(&["use", "ZTint"]);
+    h.file("accent", "edited");
+    assert!(h.fail(&["prev"]).contains("accent"));
+    h.file("accent", "green");
+    h.ok(&["prev"]);
+    assert_eq!(h.read("theme"), "A");
+    h.ok(&["reset"]);
+    h.ok(&["use", "ATint"]);
+    h.ok(&["next"]);
+    assert_eq!(h.read("theme"), "A");
+    h.ok(&["reset"]);
+    h.ok(&["use", "ATint"]);
+    h.ok(&["prev"]);
+    assert_eq!(h.read("theme"), "B");
+}
+
+#[test]
+fn cycling_an_overlay_only_collection_does_not_change_any_files() {
+    let h = Home::new();
+    h.file("accent", "green");
+    h.ok(&["save", "Tint", "--overlay", "accent"]);
+    h.file("accent", "original");
+    for command in ["next", "prev"] {
+        assert!(h.fail(&[command]).contains("base profile"));
+        assert_eq!(h.read("accent"), "original");
+    }
+}
+
+#[test]
+fn cycling_respects_the_session_binding_through_a_generic_overlay() {
+    let h = Home::new();
+    h.stub("swaymsg", r#"echo '[{"success":true}]'"#);
+    for (name, wm) in [("A", "sway"), ("B", "i3"), ("C", "generic")] {
+        h.file("layout", name);
+        h.ok(&["save", name, "--wm", wm, "layout"]);
+    }
+    h.file("accent", "mint");
+    h.ok(&["save", "Tint", "--overlay", "accent"]);
+    let env = [("SWAYSOCK", "stub")];
+    h.run(&["use", "A"], &env, true);
+    h.run(&["use", "Tint"], &env, true);
+    h.run(&["next"], &env, true);
+    assert_eq!(h.read("layout"), "C");
+    h.run(&["prev"], &env, true);
+    assert_eq!(h.read("layout"), "A");
+}

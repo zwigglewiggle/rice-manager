@@ -379,6 +379,7 @@ impl Store {
         }
         Ok(
             json!({"current":state.active.name, "overlay":state.active.underlay.is_some(), "base_profile":state.active.base_name(), "undo":state.undo.is_some(),"items":items,
+                "schedule":self.schedule_report(&state, None),
                 "pending":self.root.join("pending.json").exists(), "backups": self.backup_names()?,
                 "migration_available":self.migration_available()?,"config":self.config}),
         )
