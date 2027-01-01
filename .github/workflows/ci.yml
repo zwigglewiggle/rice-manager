@@ -13,7 +13,7 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update
-          sudo apt-get install -y qt6-base-dev qt6-tools-dev qt6-tools-dev-tools rsync vim jq
+          sudo apt-get install -y qt6-base-dev qt6-tools-dev qt6-tools-dev-tools rsync vim jq dbus-user-session
       - run: bash tests/migration-guide.sh
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -25,9 +25,35 @@ jobs:
       - run: sh tests/vim.sh target/debug/rice-manager
       - run: bash tests/render.sh target/debug/rice-manager build/rice-gallery build/screens
 
+      - name: Exercise the user timer in a temporary account
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          account=rice-timer-ci
+          home=$(mktemp -d /tmp/rice-timer-ci.XXXXXXXX)
+          sudo useradd --no-create-home --user-group --home-dir "$home" --shell /bin/bash "$account"
+          uid=$(id -u "$account")
+          cleanup() {
+            sudo systemctl stop "user@$uid.service" "user-runtime-dir@$uid.service" || true
+            sudo userdel "$account"
+            sudo rm -rf -- "$home"
+          }
+          trap cleanup EXIT
+          sudo install -Dm755 target/debug/rice-manager "$home/bin/rice manager %test"
+          sudo install -Dm755 tests/systemd-session.sh "$home/test.sh"
+          sudo chown -R "$account:$account" "$home"
+          sudo systemctl start "user@$uid.service"
+          sudo -u "$account" env -i HOME="$home" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+            timeout 90 bash "$home/test.sh"
+
   arch-package:
     runs-on: ubuntu-latest
-    container: archlinux:base-devel
+    container:
+      image: archlinux:base-devel
+      # Reap detached desktop clients just as init does after a real logout.
+      options: --init
     timeout-minutes: 35
     steps:
       - run: pacman -Syu --noconfirm --needed git rust cmake qt6-base qt6-tools rsync desktop-file-utils vim clang jq ttf-dejavu
@@ -76,10 +102,10 @@ jobs:
 
       - name: Switch between Quickshell and Waybar on an isolated Wayland output
         run: |
-          pacman -S --noconfirm --needed sway swaybg grim quickshell qt6-wayland waybar rofi hyprlock
+          pacman -S --noconfirm --needed sway swaybg grim procps-ng quickshell qt6-wayland waybar rofi hyprlock
           runuser -u builder -- bash -ec '
             cd ~/project
-            timeout 120 bash tests/wayland-session.sh build/installed/usr/bin/rice-manager
+            timeout 180 bash tests/wayland-session.sh build/installed/usr/bin/rice-manager
           '
 
   headless:

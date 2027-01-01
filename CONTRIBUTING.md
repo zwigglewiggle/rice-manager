@@ -32,14 +32,18 @@ overlay replacement, edits, failed switches, undo, backups and reset. Run
 `RICE_MODEL_CASES=180 cargo test --locked --test roadmap model::` for a
 longer deterministic run. Each failed trace prints its seed and steps.
 
-For a real reload test
-install Sway or i3 with Xvfb and run the corresponding command on a Linux
-machine that allows local sockets.
+For a real reload test install Sway or i3 with Xvfb and run the corresponding
+command on a Linux machine that allows local sockets.
 
 ```sh
 dbus-run-session bash tests/headless.sh target/debug/rice-manager sway
 dbus-run-session bash tests/headless.sh target/debug/rice-manager i3
 ```
+
+The hosted Ubuntu runner gives `tests/systemd-session.sh` a temporary
+account with a separate user manager. It waits for the real timer, checks
+login catch-up and verifies local edit protection. A test logind response
+stands in for an active seat. The script refuses normal user accounts.
 
 The Arch CI job exercises Qtile and Niri with a real configuration change,
 checks file round trips under bspwm and Awesome, runs the Hyprland Lua

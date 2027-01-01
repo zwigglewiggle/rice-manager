@@ -25,6 +25,11 @@ store=$XDG_DATA_HOME/rice-manager
 cleanup() {
     local status=$?
     set +e
+    if (( status )); then
+        ps -C quickshell,qs -o comm=,state=,ppid=,pid=
+        timeout 3 qs list
+        find "$XDG_RUNTIME_DIR/quickshell" -maxdepth 3 -printf "%y %P\n" | head -40
+    fi
     timeout 3 qs -c ii kill >/dev/null 2>&1
     for file in "$HOME"/rice-*.service.pid; do
         if test -f "$file"; then systemctl --user stop "$(basename "$file" .pid)"; fi
@@ -151,7 +156,8 @@ wait_bar() {
     return 1
 }
 echo 'Checking initial Quickshell IPC and live reload'
-qs -n -d -c ii >qs.log 2>&1
+qs -n -c ii >qs.log 2>&1 &
+first_shell=$!
 wait_shell Original
 "$APP" migrate
 "$APP" use Reload
@@ -165,12 +171,22 @@ echo 'Checking the rendered panel and wallpaper'
 wait_shell Reload
 "$APP" use Bar
 wait_bar
+if kill -0 "$first_shell" 2>/dev/null; then
+    echo 'Original Quickshell process still running' >&2
+    exit 1
+fi
+wait "$first_shell" || true
 grep -q 'profile Bar' .config/hypr/hyprlock.conf
 echo 'Checking the return to Quickshell'
 "$APP" undo
 wait_shell Reload
 grep -q 'profile Reload' .config/hypr/hyprlock.conf
 "$APP" reset
+wait_shell Original
+echo 'Repeating with the daemon started by the manager'
+"$APP" use Bar
+wait_bar
+"$APP" undo
 wait_shell Original
 "$APP" check
 test ! -e "$store/pending.json"
