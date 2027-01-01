@@ -467,3 +467,6 @@ mod overlays;
 
 #[path = "cases/schedule.rs"]
 mod scheduled;
+
+#[path = "cases/model.rs"]
+mod model;

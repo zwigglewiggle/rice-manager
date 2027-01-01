@@ -295,3 +295,34 @@ fn cycling_respects_the_session_binding_through_a_generic_overlay() {
     h.run(&["prev"], &env, true);
     assert_eq!(h.read("layout"), "A");
 }
+
+#[test]
+fn older_snapshots_keep_dirty_flags_when_a_backup_or_rescue_is_restored() {
+    for rescue in [false, true] {
+        let h = Home::new();
+        h.pair();
+        h.file("accent", "over");
+        h.ok(&["save", "Tint", "--overlay", "accent"]);
+        let path = h.store("state.json");
+        let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        state.as_object_mut().unwrap().remove("expected");
+        fs::write(path, state.to_string()).unwrap();
+        h.file("theme", "my unsaved changes");
+        if rescue {
+            h.ok(&["use", "Tint", "--force"]);
+        } else {
+            h.ok(&["backup", "Saved"]);
+        }
+        let backup = h.ok(&["backups"]);
+        h.ok(&["use", "B", "--force"]);
+        h.ok(&["gc", "--prune"]);
+        h.ok(&["restore", &backup]);
+        assert_eq!(h.read("theme"), "my unsaved changes");
+        assert_eq!(
+            h.json(&["plan", "B", "--json"])["dirty"],
+            json!(["theme"]),
+            "restore of {backup} forgot which edits were local"
+        );
+        assert!(h.fail(&["use", "B"]).contains("theme"));
+    }
+}

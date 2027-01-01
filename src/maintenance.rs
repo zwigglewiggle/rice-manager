@@ -144,7 +144,8 @@ impl Store {
                 .files
                 .extend(self.sample(&additional, true, change.target.full())?);
         }
-        backup.record_edits(&self.state()?.expected);
+        let state = self.state()?;
+        backup.record_edits(self.expected_snapshot(&state)?.as_ref());
         self.new_backup(&format!("rescue-{timestamp}"), &backup, Some(timestamp))
     }
     fn unique(prefix: &str) -> Result<String> {
@@ -158,8 +159,9 @@ impl Store {
         let state = self.state()?;
         let name = state.active.name.as_deref().context("No active profile")?;
         let profile = self.load(name, true)?;
+        let expected = self.expected_snapshot(&state)?.into_owned();
         let mut keys: Snapshot = state.active.originals.clone();
-        keys.extend(state.expected.clone());
+        keys.extend(expected.keys().cloned().map(|key| (key, None)));
         if let Some(base) = state.active.base_name() {
             for key in self.expand(&self.load(base, true)?)? {
                 keys.insert(key, None);
@@ -175,7 +177,7 @@ impl Store {
             files,
             local_edits: Snapshot::new(),
         };
-        change.record_edits(&state.expected);
+        change.record_edits(&expected);
         self.new_backup(&id.unwrap_or(Self::unique("backup")?), &change, None)
     }
     pub fn retain_rescues(&self, count: usize, prune: bool, as_json: bool) -> Result<()> {
