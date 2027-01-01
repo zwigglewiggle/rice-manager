@@ -42,8 +42,9 @@ dbus-run-session bash tests/headless.sh target/debug/rice-manager i3
 
 The hosted Ubuntu runner gives `tests/systemd-session.sh` a temporary
 account with a separate user manager. It waits for the real timer, checks
-login catch-up and verifies local edit protection. A test logind response
-stands in for an active seat. The script refuses normal user accounts.
+login catch-up and verifies local edit protection. It also checks that a
+shell started in a user scope outlives the timer service. A test logind
+response stands in for an active seat. The script refuses normal user accounts.
 
 The Arch CI job exercises Qtile and Niri with a real configuration change,
 checks file round trips under bspwm and Awesome, runs the Hyprland Lua

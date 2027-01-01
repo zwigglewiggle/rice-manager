@@ -311,7 +311,15 @@ The adapter keeps modular assets at `~/.local/share/rice/active`, uses the
 Quickshell generated state directory and manages select Konsole and KDE color
 files. Other desktops can use ordinary file profiles without this adapter.
 Set `RICE_QS` or `RICE_POLKIT_AGENT` to an absolute executable path if
-Quickshell or your polkit agent is not found automatically.
+Quickshell or your polkit agent is not found automatically. For Quickshell
+the adapter checks `RICE_QS`, then `~/.local/share/ii57/bin/qs`, then `qs`
+on `PATH`. When returning from a modular setup, it runs the selected
+executable with `--version` before stopping services. This catches loader
+errors after Qt updates. QML and IPC still need to work at runtime.
+Switching between a modular setup and Quickshell requires `setsid` from
+util-linux. Rice Manager starts Quickshell in a new systemd user scope
+so the shell can outlive a timer job. When leaving Quickshell, it waits
+for the `ii` instance to exit before switching files.
 
 ```sh
 rice-manager full save "My snapshot"

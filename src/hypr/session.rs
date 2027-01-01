@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     thread::sleep,
     time::Duration,
 };
@@ -95,8 +95,26 @@ fn wait(mut ready: impl FnMut() -> bool, message: &str) -> Result<()> {
     }
     bail!("{message}")
 }
-pub fn qs_alive() -> bool {
-    qs().is_ok_and(|app| cmd(&app, &["-c", "ii", "ipc", "show"]).is_ok())
+fn check_qs_ipc() -> Result<()> {
+    cmd(&qs()?, &["-c", "ii", "ipc", "show"])?;
+    Ok(())
+}
+
+fn qs_alive() -> bool {
+    check_qs_ipc().is_ok()
+}
+
+// Quickshell can stop answering IPC before it releases the instance lock.
+// Both 0.2 and 0.3 print a message for an empty list even in JSON mode.
+// A timeout or an unexpected response is never proof of a clean shutdown.
+fn qs_stopped(app: &str) -> bool {
+    cmd(app, &["-c", "ii", "list", "--json"]).is_ok_and(|output| {
+        output
+            .lines()
+            .any(|line| line.starts_with("No running instances for "))
+            || serde_json::from_str::<Vec<serde_json::Value>>(&output)
+                .is_ok_and(|instances| instances.is_empty())
+    })
 }
 
 impl Stack {
@@ -355,8 +373,18 @@ pub fn preflight(old: &Stack, new: &Stack) -> Result<()> {
     if !old.ii() || !new.ii() {
         cmd("systemctl", &["--user", "show", "--property=Version"])?;
     }
-    if old.ii() && !qs_alive() {
-        bail!("Quickshell ii is not responding");
+    if old.ii() != new.ii() {
+        executable("setsid").context("Missing setsid. Install util-linux to switch shells.")?;
+    }
+    if old.ii() {
+        check_qs_ipc()
+            .context("Quickshell ii is not responding. Check the running instance and RICE_QS.")?;
+    } else if new.ii() {
+        // A Qt upgrade can leave an executable on disk that fails to load.
+        // Catch this before stopping any working modular services.
+        cmd(&qs()?, &["--version"]).context(
+            "Cannot run Quickshell. Check the installation or set RICE_QS to a working executable.",
+        )?;
     }
     Ok(())
 }
@@ -369,10 +397,16 @@ pub fn stop(old: &Stack, new: &Stack) -> Result<()> {
                 cmd("systemctl", &["--user", "stop", &id])?;
             }
         }
-    } else if !new.ii() && qs_alive() {
-        unlocked()?;
-        cmd(&qs()?, &["-c", "ii", "kill"])?;
-        wait(|| !qs_alive(), "Quickshell did not stop")?;
+    } else if !new.ii() && home()?.join(SHELL).is_file() {
+        let app = qs()?;
+        if qs_alive() {
+            unlocked()?;
+            cmd(&app, &["-c", "ii", "kill"])?;
+        }
+        wait(
+            || qs_stopped(&app),
+            "Quickshell ii did not release its instance lock",
+        )?;
     }
     Ok(())
 }
@@ -392,11 +426,32 @@ pub fn reload(stack: &Stack) -> Result<()> {
         cmd("touch", &[&home()?.join(SHELL).display().to_string()])?;
     } else {
         let app = qs()?;
+        // A scope survives the caller (including a oneshot timer). Unlike a
+        // service it does not kill applications launched by the shell when
+        // its main process exits. Give each invocation its own scope.
+        // Leave Quickshell in foreground mode inside the detached session.
         let mut start = Command::new("timeout");
         start
-            .args(["-k", "2", "15"])
+            .args([
+                "-k",
+                "2",
+                "15",
+                "systemd-run",
+                "--user",
+                "--scope",
+                "--quiet",
+                "--collect",
+                "--expand-environment=no",
+                "--property=PartOf=graphical-session.target",
+                "--",
+                "setsid",
+                "--fork",
+            ])
             .arg(&app)
-            .args(["-n", "-d", "-c", "ii"]);
+            .args(["-n", "-c", "ii"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         if let Some(bin) = Path::new(&app).parent().filter(|p| p.is_absolute()) {
             let path = env::join_paths(
                 std::iter::once(bin.to_owned())
@@ -408,7 +463,10 @@ pub fn reload(stack: &Stack) -> Result<()> {
         if env::var_os("ILLOGICAL_IMPULSE_VIRTUAL_ENV").is_none() && venv.is_dir() {
             start.env("ILLOGICAL_IMPULSE_VIRTUAL_ENV", venv);
         }
-        ensure!(start.status()?.success(), "Cannot start Quickshell");
+        ensure!(
+            start.status()?.success(),
+            "Cannot start Quickshell in a systemd user scope"
+        );
     }
     sleep(Duration::from_millis(650));
     wait(qs_alive, "Quickshell unavailable")

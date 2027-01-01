@@ -81,3 +81,63 @@ test ! -e ".config/systemd/user/$service"
 "$app" use Night
 test "$(cat .config/theme)" = edited
 echo 'The user timer fired, respected the lock, caught up and protected local changes.'
+
+# A shell launched by a oneshot timer must outlive the service that started
+# it. Use a small IPC stand-in here. The Arch job exercises real Quickshell.
+unset RICE_TEST_PRIVATE
+export PATH="$HOME/bin:/usr/bin:/bin" HYPRLAND_INSTANCE_SIGNATURE=fixture
+"$app" reset
+for tool in Hyprland hyprctl hyprlock rofi; do ln -s /usr/bin/true "bin/$tool"; done
+cat >bin/qs <<'STUB'
+#!/bin/bash
+set -eu
+case "$*" in
+    --version) exit 0 ;;
+    "-n -c ii")
+        grep -q '\.scope$' "/proc/$$/cgroup"
+        echo "$$" > "$HOME/qs.running"
+        trap 'rm -f -- "$HOME/qs.running"' EXIT
+        for i in {1..300}; do
+            if test -f "$HOME/qs.stop"; then exit 0; fi
+            sleep .1
+        done
+        exit 1 ;;
+    "-c ii ipc show") test -s "$HOME/qs.running" && kill -0 "$(cat "$HOME/qs.running")" ;;
+    "-c ii kill") touch "$HOME/qs.stop" ;;
+    "-c ii list --json")
+        if test -f "$HOME/qs.running"; then echo '[{}]'; else echo '[]'; fi ;;
+    *) exit 99 ;;
+esac
+STUB
+chmod 700 bin/qs
+old="$HOME/.local/share/rice"
+for name in Shell Bar; do
+    (
+        mkdir -p "$old/profiles/$name"
+        cd "$old/profiles/$name"
+        mkdir -p home/.config/hypr
+        echo '-- rice-manager start' >home/.config/hypr/hyprland.lua
+        if test "$name" = Shell; then
+            echo '{"name":"Shell"}' >info.json
+            mkdir -p home/.config/{quickshell/ii,illogical-impulse} home/.local/state/quickshell/user/generated
+            echo '// Fixture' >home/.config/quickshell/ii/shell.qml
+            echo '{}' >home/.config/illogical-impulse/config.json
+            echo '{}' >home/.local/state/quickshell/user/generated/colors.json
+        else
+            echo '{"name":"Bar","stack":{"shell":"modular","polkit":false}}' >info.json
+        fi
+        find home info.json -type f -print0 | xargs -0 sha256sum |
+            jq -Rn '[inputs | split("  ") | {key:.[1],value:.[0]}] | from_entries' >hashes.json
+    )
+done
+cp -a "$old/profiles/Bar/home/." "$HOME"
+echo '"Bar"' >"$old/current.json"
+"$app" migrate
+"$app" schedule --day Shell --night Bar
+systemctl --user start "$service"
+systemctl --user show "$service" -p ActiveState --value | grep -qx inactive
+qs -c ii ipc show
+"$app" undo
+test ! -e "$HOME/qs.running"
+"$app" schedule-off
+echo 'The shell scope survived the timer service and closed on undo.'

@@ -278,6 +278,98 @@ fn timer_keeps_xdg_directories_and_does_not_switch_a_different_session() {
     }
 }
 
+fn modular_session() -> Home {
+    let h = Home::new();
+    h.stub("loginctl", "echo no");
+    for tool in [
+        "hyprctl",
+        "Hyprland",
+        "timeout",
+        "systemctl",
+        "systemd-run",
+        "setsid",
+        "rofi",
+        "hyprlock",
+    ] {
+        h.stub(tool, "exit 0");
+    }
+    let entry = "hypr/hyprland.lua";
+    h.file("quickshell/ii/shell.qml", "// Fixture");
+    for (name, shell) in [("Shell", "ii"), ("Bar", "modular")] {
+        h.file(entry, name);
+        h.ok(&["save", name, "--wm", "hyprland", entry]);
+        let file = h.store(&format!("profiles/{name}.json"));
+        let mut profile: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        profile["effects"]["stack"] = json!({"shell": shell, "polkit": false});
+        fs::write(file, profile.to_string()).unwrap();
+    }
+    let env = [("HYPRLAND_INSTANCE_SIGNATURE", "fixture")];
+    h.run(&["use", "Bar"], &env, true);
+    fs::remove_file(h.path("log")).unwrap();
+    h
+}
+
+#[test]
+fn broken_quickshell_cannot_interrupt_a_working_modular_session() {
+    let h = modular_session();
+    h.stub("qs", "echo 'Qt symbol lookup error' >&2; exit 127");
+    let env = [("HYPRLAND_INSTANCE_SIGNATURE", "fixture")];
+    let entry = "hypr/hyprland.lua";
+    let state = fs::read(h.store("state.json")).unwrap();
+    h.run(&["plan", "Shell", "--json"], &env, true);
+    assert!(!h.path("log").exists());
+    let error = h.run(&["use", "Shell"], &env, false);
+    let log = fs::read_to_string(h.path("log")).unwrap();
+    assert!(!log.contains("systemctl --user stop"), "{log}");
+    assert!(!log.contains("hyprctl reload"), "{log}");
+    assert!(
+        error.contains("RICE_QS") && error.contains("symbol lookup"),
+        "{error}"
+    );
+    assert_eq!(h.read(entry), "Bar");
+    assert_eq!(fs::read(h.store("state.json")).unwrap(), state);
+    assert!(!h.store("pending.json").exists());
+}
+
+#[test]
+fn quickshell_uses_a_fresh_scope_and_waits_for_the_previous_instance() {
+    let h = modular_session();
+    // Simulate systemd-run launching the new shell. IPC stops responding
+    // before Quickshell releases its instance lock.
+    h.stub(
+        "timeout",
+        r#"case " $* " in
+        *" systemd-run --user --scope "*" setsid --fork "*" -n -c ii "*) : > "$HOME/alive";;
+        *) exit 99;;
+    esac"#,
+    );
+    h.stub(
+        "qs",
+        r#"case "$*" in
+        --version) exit 0;;
+        "-c ii ipc show") test -f "$HOME/alive";;
+        "-c ii kill") /bin/rm "$HOME/alive"; : > "$HOME/stopping";;
+        "-c ii list --json")
+            if test -f "$HOME/stopping"; then
+                /bin/rm "$HOME/stopping"
+                echo '[{"pid":312}]'
+            else
+                echo 'No running instances for "shell.qml"'
+            fi;;
+        *) exit 99;;
+    esac"#,
+    );
+    let env = [("HYPRLAND_INSTANCE_SIGNATURE", "fixture")];
+    h.run(&["use", "Shell"], &env, true);
+    assert!(h.path("alive").exists());
+    h.run(&["undo"], &env, true);
+    let log = fs::read_to_string(h.path("log")).unwrap();
+    assert_eq!(log.matches("qs -c ii list --json").count(), 2, "{log}");
+    assert!(!log.contains(" -d "), "{log}");
+    assert!(!h.path("alive").exists() && !h.path("stopping").exists());
+    assert_eq!(h.read("hypr/hyprland.lua"), "Bar");
+}
+
 #[test]
 fn full_profiles_resolve_only_their_own_helpers() {
     let h = Home::new();

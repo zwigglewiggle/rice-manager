@@ -29,11 +29,15 @@ case "${0##*/}" in
   loginctl) echo no;;
   qs)
     case " $* " in
+      *" --version "*) exit 0;;
       *" kill "*) touch "$HOME/stopped";;
-      *" -d "*) rm -f "$HOME/stopped";;
+      *" list --json "*) test -f "$HOME/stopped" && echo '[]';;
       *) test ! -f "$HOME/stopped";;
     esac;;
   systemd-run)
+    case " $* " in
+      *" --scope "*" setsid --fork "*" -n -c ii "*) rm -f "$HOME/stopped"; exit 0;;
+    esac
     while test "$1" != --unit;do shift;done
     touch "$HOME/$2";;
   systemctl)

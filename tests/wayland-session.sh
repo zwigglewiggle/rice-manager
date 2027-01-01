@@ -27,7 +27,7 @@ cleanup() {
     set +e
     if (( status )); then
         ps -C quickshell,qs -o comm=,state=,ppid=,pid=
-        timeout 3 qs list
+        timeout 3 qs list --all
         find "$XDG_RUNTIME_DIR/quickshell" -maxdepth 3 -printf "%y %P\n" | head -40
     fi
     timeout 3 qs -c ii kill >/dev/null 2>&1
@@ -52,6 +52,12 @@ STUB
 cat > bin/systemd-run <<'STUB'
 #!/bin/bash
 set -eu
+if [[ $1 == --user && $2 == --scope ]]; then
+    while [[ $1 != -- ]]; do shift; done
+    shift
+    [[ $* == 'setsid --fork qs -n -c ii' ]]
+    exec "$@" >>"$HOME/managed-qs.log" 2>&1
+fi
 while [[ $1 != -- ]]; do
     if [[ $1 == --unit ]]; then id=$2; fi
     shift
@@ -183,7 +189,7 @@ wait_shell Reload
 grep -q 'profile Reload' .config/hypr/hyprlock.conf
 "$APP" reset
 wait_shell Original
-echo 'Repeating with the daemon started by the manager'
+echo 'Repeating with the Quickshell instance started by the manager'
 "$APP" use Bar
 wait_bar
 "$APP" undo
