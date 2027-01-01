@@ -16,13 +16,16 @@ preview are a simulation. Use a screenshot for an exact view of your desktop.
 From a clean checkout, build the local package as a regular user.
 
 ```sh
-sudo pacman -S --needed base-devel rust cmake qt6-base qt6-tools rsync vim desktop-file-utils
-(cd packaging/arch && makepkg --cleanbuild --clean)
-pkg="packaging/arch/rice-manager-0.3.0beta1-1-$(uname -m).pkg.tar.zst"
-sh tests/arch-package.sh "$pkg"
-sudo pacman -U "$pkg"
-type -a rice-manager
-rice-manager menu
+(
+  set -eu
+  sudo pacman -S --needed base-devel rust cmake qt6-base qt6-tools rsync vim desktop-file-utils
+  (cd packaging/arch && makepkg --cleanbuild --clean)
+  pkg="packaging/arch/rice-manager-0.3.0beta1-1-$(uname -m).pkg.tar.zst"
+  sh tests/arch-package.sh "$pkg"
+  sudo pacman -U "$pkg"
+  type -a rice-manager
+  rice-manager --version
+)
 ```
 
 A copy in `~/.local/bin` can precede the packaged executable. Install the CLI
@@ -30,14 +33,17 @@ and gallery together. Check `rice-manager --version` before migrating. For
 a source install, build the CLI first. Skip the CMake steps for CLI-only use.
 
 ```sh
-cargo build --release --locked
-install -Dm755 target/release/rice-manager ~/.local/bin/rice-manager
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel 3
-cmake --install build --prefix "$HOME/.local"
+(
+  set -eu
+  cargo build --release --locked
+  cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+  cmake --build build --parallel 3
+  install -Dm755 target/release/rice-manager "$HOME/.local/bin/rice-manager"
+  cmake --install build --prefix "$HOME/.local"
+)
 ```
 
-The optional Qt application uses the adjacent `rice-manager` executable.
+Run `rice-manager menu` to open the gallery. The Qt application uses the adjacent `rice-manager` executable.
 Set `RICE_LANG=de` or `RICE_LANG=en` to override the system locale.
 The release workflow can build AUR recipes for the GUI and CLI-only variants.
 See [packaging](docs/releasing.md) for availability and local verification.
@@ -116,6 +122,11 @@ rice-manager clear-overlay
 updating or deleting its base profile. In the gallery, use the overlay
 option in **New profile** and **Remove overlay…** in the main menu.
 
+`next` and `prev` cycle alphabetically through compatible base profiles.
+With an overlay active, cycling starts from the profile underneath. If
+there is no base, the first or last compatible profile is selected. Use
+`rice-manager use NAME` to select an overlay directly.
+
 ## CLI guide
 
 Use configuration paths relative to `$XDG_CONFIG_HOME` (default
@@ -146,7 +157,8 @@ rice-manager restore BeforeEdits
 | `list`, `catalog`, `doctor`, `check [NAME]` | Names, gallery metadata, diagnostics and integrity checks |
 | `plan NAME`, `plan --undo`, `plan --reset`, `plan --clear-overlay`, `plan --restore ID` | Read-only report of affected files, changes, dependencies and reload |
 | `diff [NAME] [--text]` | Compare saved files with live files, including modes and extra files under selected folders |
-| `use NAME`, `next`, `prev` | Switch profiles in the current desktop session |
+| `use NAME` | Select a profile or overlay for the current desktop |
+| `next`, `prev` | Cycle through compatible base profiles, skipping overlays |
 | `save NAME --overlay FILES`, `clear-overlay` | Create an overlay or remove the active one |
 | `update [NAME]` | Replace a saved snapshot from its live sources. Defaults to the active profile |
 | `backup [ID]`, `backups`, `restore ID` | Keep and restore named snapshots of managed files |
@@ -218,8 +230,7 @@ commands. Avoid running the old and new plugins together.
 
 ```sh
 rice-manager schedule --day Work --night Evening --day-at 07:00 --night-at 20:00
-rice-manager schedule
-rice-manager schedule-off
+rice-manager schedule --json
 ```
 
 The timer is opt-in. It uses systemd user units and local time. Only an
@@ -228,15 +239,27 @@ Missing IPC or local edits prevent automatic changes. Reconfigure after
 moving the binary.
 
 The timer switches once per day or night period and catches up after sleep
-or a late login. If you pick the other profile yourself, it stays until the
-next period begins. The timer pauses while an unscheduled profile or overlay
-is active. To combine both, schedule two overlays on the same base profile.
+or a late login. A manual selection wins until the next period, including
+a choice made before the first timer check. Changing the schedule starts
+a fresh check. An unscheduled profile or overlay pauses the timer. The
+gallery and `plan` show this before you switch. To keep one layout all day,
+schedule two overlays and activate one of them over the desired base.
+
+If a switch would replace local edits, the timer waits. Open **Day and
+night…** in the gallery or run `rice-manager schedule --json` to see the
+affected paths. When `notify-send` is available the timer also requests one
+desktop notification per blocked period. It omits file names and contents.
+Review the files with `rice-manager diff` and back them up. Save changes
+you want to keep with `update` on the appropriate active profile or revert
+them yourself. The timer checks again within about five minutes. It never
+forces a switch. Use `rice-manager schedule-off` to disable the timer.
 
 The systemd user manager needs the variables of your current session. Start
 `rice-manager session-ready` from your desktop's autostart, for example
 `exec rice-manager session-ready` in Sway or i3. It passes on a fixed list of
 display and IPC variables, then runs the timer check. It does nothing while
-the timer is disabled.
+the timer is disabled. Rice Manager leaves your desktop’s autostart files
+under your control.
 
 ## Portable folders
 

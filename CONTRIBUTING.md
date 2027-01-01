@@ -8,7 +8,7 @@ See [security](SECURITY.md) for private reports.
 ## Local checks
 
 Use Rust 1.89 or later, Qt 6 Widgets and LinguistTools, CMake, Clang, rsync,
-Vim and a POSIX shell. Build with Clang for clang-tidy so the compilation
+Vim, jq and Bash. Build with Clang for clang-tidy so the compilation
 database only contains options it understands.
 
 ```sh
@@ -18,10 +18,11 @@ cargo test --locked
 cargo build --locked
 cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ -DRICE_UI_TESTS=ON
 cmake --build build --parallel 3
-clang-format --dry-run --Werror gui/*.cpp gui/*.hpp
+clang-format --dry-run --Werror gui/*.cpp gui/*.hpp tests/ui.cpp
 clang-tidy -p build --checks='-*,clang-analyzer-core.*,bugprone-use-after-move,bugprone-unused-return-value' --warnings-as-errors='*' gui/*.cpp
 sh tests/gallery.sh target/debug/rice-manager build/rice-gallery
 bash tests/ui.sh target/debug/rice-manager build/rice-ui-test
+bash tests/migration-guide.sh
 sh tests/vim.sh target/debug/rice-manager
 bash tests/render.sh target/debug/rice-manager build/rice-gallery build/screens
 ```
@@ -33,6 +34,20 @@ machine that allows local sockets.
 ```sh
 dbus-run-session bash tests/headless.sh target/debug/rice-manager sway
 dbus-run-session bash tests/headless.sh target/debug/rice-manager i3
+```
+
+The Arch CI job exercises Qtile and Niri with a real configuration change,
+checks file round trips under bspwm and Awesome, runs the Hyprland Lua
+parser with simulated IPC, and verifies the user units with systemd. The
+migration guide test uses temporary homes and stubs the install commands.
+Run these additional checks with the corresponding tools installed.
+
+```sh
+bash tests/systemd-units.sh target/debug/rice-manager
+bash tests/hypr-validate.sh target/debug/rice-manager
+for desktop in qtile niri bspwm awesome; do
+  dbus-run-session bash tests/arch-desktop.sh target/debug/rice-manager "$desktop"
+done
 ```
 
 For trusted old collections, `bash tests/session-matrix.sh BINARY DIRECTORY`
@@ -47,8 +62,11 @@ migration and file round trips without launching your desktop.
 - `src/profiles.rs` expands directory sources and compares snapshots.
 - `src/transaction.rs` prepares file operations, verifies targets, records a
   journal and handles reload, undo and recovery. Every activation path goes
-  through it. Keep plans deterministic and free of process execution.
+  through it. The overlay module tracks the underlying state. Keep plans
+  deterministic and free of process execution.
 - `src/maintenance.rs` handles named backups, metadata batches and cleanup.
+- `src/integrity.rs` verifies objects referenced by active profiles, undo,
+  backups, pending recovery and shared desktop assets before pruning.
 - `src/bundle.rs` reads and writes bounded portable folders. It must not
   evaluate profile code or install dependencies.
 - `src/desktop.rs` defines desktop adapters. Add a desktop variant and
@@ -59,7 +77,8 @@ migration and file round trips without launching your desktop.
   importer. Keep desktop-specific assumptions here.
 - `src/reload.rs` manages optional integrations. Use fixed command argument
   lists. Keep application errors distinct from compositor errors.
-- `src/schedule.rs` manages only explicitly enabled user timers.
+- `src/schedule.rs` manages opt-in user timers. `src/schedule/status.rs`
+  reports pauses, manual choices and unresolved local changes.
 - `gui/` contains Qt Widgets. Keep backend calls asynchronous. Use structured
   JSON, plain text for imported strings and translated UI messages.
 

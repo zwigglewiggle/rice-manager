@@ -15,10 +15,13 @@ eventuell noch offene Wiederherstellung mit der bisherigen Version auf.
 ```bash
 type -a rice rice-manager rice-gallery
 rice-manager --version
-cargo build --release --locked
-beta="$PWD/target/release/rice-manager"
-"$beta" --version
-"$beta" migrate --dry-run
+(
+  set -euo pipefail
+  cargo build --release --locked
+  beta="$PWD/target/release/rice-manager"
+  "$beta" --version
+  "$beta" migrate --dry-run
+)
 ```
 
 Der Probelauf prüft die gespeicherten Prüfsummen, die aktuelle Konfiguration
@@ -43,10 +46,11 @@ und die üblichen XDG-Pfade. Bei abweichenden XDG-Verzeichnissen nimm die
 tatsächlich verwendeten Verzeichnisse in die Sicherung auf.
 
 ```bash
-backup=$(mktemp -d "$HOME/rice-backup-XXXXXXXX")
-(
+backup=$(
   set -euo pipefail
   umask 077
+  trap 'printf "Sicherung fehlgeschlagen. Hier abbrechen.\n" >&2' ERR
+  dir=$(mktemp -d "$HOME/rice-backup-XXXXXXXX")
   cd "$HOME"
   files=()
   for path in .config .local/share/rice .local/share/rice-manager \
@@ -56,20 +60,19 @@ backup=$(mktemp -d "$HOME/rice-backup-XXXXXXXX")
               .vim/plugin/rice.vim .vimrc; do
     if [[ -e "$path" || -L "$path" ]]; then files+=("$path"); fi
   done
-  tar --acls --xattrs -cpf "$backup/vorher.tar" -- "${files[@]}"
-  cd "$backup"
+  tar --acls --xattrs -cpf "$dir/vorher.tar" -- "${files[@]}"
+  cd "$dir"
   sha256sum vorher.tar > SHA256SUMS
-  sha256sum -c SHA256SUMS
+  sha256sum -c SHA256SUMS >&2
   tar -tf vorher.tar > inhalt.txt
+  printf '%s\n' "$dir"
 )
-if [[ $? -eq 0 ]]; then
-  printf 'Sicherung unter %s\n' "$backup"
-else
-  printf 'FEHLER: Sicherung unvollständig, nicht weitermachen: %s\n' "$backup"
-fi
+[[ -n "$backup" ]] && printf 'Sicherung unter %s\n' "$backup"
 ```
 
-Gehe nur bei erfolgreicher Prüfung weiter. Prüfe in `inhalt.txt`, ob die
+Gehe nur weiter, wenn die Prüfsumme stimmt und „Sicherung unter“ mit einem
+Verzeichnis erscheint. Notiere den vollständigen Pfad. Die Variable `backup`
+gilt nur in dieser Bash. Prüfe in `inhalt.txt`, ob die
 bisherigen Programme, Konfigurationen und beide Speicher enthalten sind.
 Symlinks werden als Links gesichert. Sichere deren Ziele und externe
 Hintergrundbilder bei Bedarf separat. Das Archiv kann private Daten enthalten.
@@ -83,13 +86,18 @@ am einfachsten. Für eine Paketinstallation folge der
 im `PATH` und absolute Pfade in bestehenden Tastenkürzeln.
 
 ```bash
-cmake -S . -B build/local -DCMAKE_BUILD_TYPE=Release
-cmake --build build/local --parallel 3
-install -Dm755 target/release/rice-manager "$HOME/.local/bin/rice-manager"
-cmake --install build/local --prefix "$HOME/.local"
-hash -r
-type -a rice-manager rice
-rice-manager --version
+(
+  set -euo pipefail
+  (cd "${backup:?Sicherung aus Schritt 2 fehlt}" && sha256sum -c SHA256SUMS)
+  cargo build --release --locked
+  cmake -S . -B build/local -DCMAKE_BUILD_TYPE=Release
+  cmake --build build/local --parallel 3
+  install -Dm755 target/release/rice-manager "$HOME/.local/bin/rice-manager"
+  cmake --install build/local --prefix "$HOME/.local"
+  hash -r
+  type -a rice-manager
+  rice-manager --version
+)
 ```
 
 Die Ausgabe muss `0.3.0-beta.1` zeigen. Zeigt ein bestehender Link
@@ -103,16 +111,26 @@ Bericht vor dem zweiten Block. Die Prüfkennung verhindert die Übernahme
 eines inzwischen geänderten Stands.
 
 ```bash
-rice-manager migrate --dry-run --json > "$backup/vorschau.json"
-jq '{profiles, current, dirty, pre_migration_backup, undo_backup}' "$backup/vorschau.json"
+(
+  set -euo pipefail
+  umask 077
+  report="${backup:?Sicherung aus Schritt 2 fehlt}/vorschau.json"
+  rice-manager migrate --dry-run --json > "$report"
+  jq -e '{profiles, current, dirty, pre_migration_backup, undo_backup}' "$report"
+)
 ```
 
 ```bash
-rice-manager migrate --reviewed "$(jq -er .id "$backup/vorschau.json")"
-rice-manager check
-rice-manager backups
-rice-manager doctor
-rice-manager diff --text
+(
+  set -euo pipefail
+  report="${backup:?Sicherung aus Schritt 2 fehlt}/vorschau.json"
+  id=$(jq -er '.id | select(type == "string" and length > 0)' "$report")
+  rice-manager migrate --reviewed "$id"
+  rice-manager check
+  rice-manager backups
+  rice-manager doctor
+  rice-manager diff --text
+)
 ```
 
 Bei einer aktiven alten Konfiguration entsteht die Sicherung
@@ -148,6 +166,9 @@ Wechsel kein `--force`.
 Ein Profilwechsel darf den Sperrbildschirm des Zielprofils mitbringen.
 Teste die Sperre erst, wenn du dich über eine TTY anmelden und im Fehlerfall
 zurückkehren kannst. Aktiviere alte Zeitpläne nach erfolgreichem Test neu.
+Starte bei jeder Anmeldung `rice-manager session-ready` über den Autostart
+deines Desktops. Wenn lokale Änderungen den Timer pausieren, zeigt die Galerie
+die betroffenen Pfade unter **Tag und Nacht**.
 
 ## 5. Zurückkehren
 
@@ -164,16 +185,22 @@ zurückkehren kannst. Aktiviere alte Zeitpläne nach erfolgreichem Test neu.
   Sitzung, sichere den aktuellen Stand separat und öffne das unabhängige
   Archiv zunächst in einem leeren Verzeichnis.
 
+Setze nach einem Wechsel zur TTY oder einer neuen Anmeldung zuerst
+`backup` auf das in Schritt 2 ausgegebene Verzeichnis. Verwende dazu
+`backup='/vollständiger/Pfad/zur/Sicherung'` mit deinem gespeicherten Pfad.
+
 ```bash
-cd "$backup"
-sha256sum -c SHA256SUMS
-restore=$(mktemp -d "$backup/restore-XXXXXXXX")
-tar --acls --xattrs -xpf vorher.tar -C "$restore"
-printf 'Geprüfte Kopie unter %s\n' "$restore"
+(
+  set -euo pipefail
+  umask 077
+  cd "${backup:?Sicherung aus Schritt 2 fehlt}"
+  sha256sum -c SHA256SUMS
+  restore=$(mktemp -d "$PWD/restore-XXXXXXXX")
+  tar --acls --xattrs -xpf vorher.tar -C "$restore"
+  printf 'Geprüfte Kopie unter %s\n' "$restore"
+)
 ```
 
-Nach dem Wechsel zur TTY oder einer neuen Anmeldung musst du `backup`
-zuerst wieder auf das in Schritt 2 ausgegebene Verzeichnis setzen.
 Lege den neuen Manager-Speicher beiseite. Stelle die alten Programme,
 Links und beide alten Speicher aus der geprüften Kopie gemeinsam wieder
 her. Übernimm aus `.config` und den übrigen Verzeichnissen gezielt die

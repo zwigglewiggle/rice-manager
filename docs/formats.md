@@ -55,9 +55,10 @@ manually can invalidate recovery.
 | Command | Result |
 | --- | --- |
 | `list --json`, `backups --json` | Sorted array of names |
-| `catalog` | Active name, undo and recovery flags, detected desktop, supported operations and profile rows |
+| `catalog` | Active name, undo and recovery flags, detected desktop, supported operations, schedule and profile rows |
 | `doctor --json` | Desktop dependencies, store and profile checks |
-| `plan NAME --json` | Review ID, file statuses, dirty paths, dependencies and reload action |
+| `plan NAME --json` | Review ID, file statuses, dirty paths, dependencies, reload action and projected schedule |
+| `schedule --json` | Current timer settings and status, or `null` when unconfigured |
 | `diff [NAME] --text --json` | File statuses and bounded changes for small UTF-8 files |
 | `inspect FOLDER --json` | Review ID, paths, checksums, warnings and bounded contents |
 | `export NAME DIR --dry-run --json` | Export review ID and warnings before writing |
@@ -65,6 +66,30 @@ manually can invalidate recovery.
 | `migrate --dry-run --json` | Review ID, profiles, local edits and planned backups |
 | `check --json` | Verified profiles, backups and object count |
 | `gc --dry-run --json` | List and combined size of unreachable objects |
+
+### Schedule status
+
+The `schedule` field in `catalog` and `plan` uses the same structure as
+`schedule --json`. A plan describes the state after the proposed switch.
+Reports read the local settings and managed unit files without starting
+systemd or a desktop client. The `status` field describes the local policy.
+Use `systemctl --user status rice-day-night.timer` to check the running timer.
+
+| Status | Meaning |
+| --- | --- |
+| `ready` | The profile belongs to the scheduled pair and has no known block |
+| `overlay` | The active overlay falls outside the scheduled pair |
+| `outside_pair` | Neither scheduled profile is active |
+| `local_changes` | A switch was blocked. See the unresolved paths in `blocked_paths` |
+| `unavailable` | Managed unit files are missing or have been replaced |
+| `invalid` | The local timer configuration could not be read or validated |
+
+The `day`, `night`, `morning` and `evening` fields hold the configured
+profiles and local times. `target` follows the local clock. A manual
+selection may differ from it. `handled` is an internal period identifier.
+Treat the optional `hint` as display text.
+
+### Review IDs
 
 Pass the returned ID using `--reviewed ID` to `import`, `export`, `use`,
 `undo`, `reset`, `clear-overlay`, `restore` or `migrate` after reviewing the corresponding report.
