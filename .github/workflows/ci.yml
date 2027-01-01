@@ -74,6 +74,14 @@ jobs:
             exit "$result"
           '
 
+      - name: Switch between Quickshell and Waybar on an isolated Wayland output
+        run: |
+          pacman -S --noconfirm --needed sway swaybg grim quickshell qt6-wayland waybar rofi hyprlock
+          runuser -u builder -- bash -ec '
+            cd ~/project
+            timeout 120 bash tests/wayland-session.sh build/installed/usr/bin/rice-manager
+          '
+
   headless:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -27,7 +27,12 @@ sh tests/vim.sh target/debug/rice-manager
 bash tests/render.sh target/debug/rice-manager build/rice-gallery build/screens
 ```
 
-The normal suite uses temporary homes and mock IPC. For a real reload test
+The normal suite uses temporary homes and mock IPC. The model test covers
+overlay replacement, edits, failed switches, undo, backups and reset. Run
+`RICE_MODEL_CASES=180 cargo test --locked --test roadmap model::` for a
+longer deterministic run. Each failed trace prints its seed and steps.
+
+For a real reload test
 install Sway or i3 with Xvfb and run the corresponding command on a Linux
 machine that allows local sockets.
 
@@ -40,11 +45,16 @@ The Arch CI job exercises Qtile and Niri with a real configuration change,
 checks file round trips under bspwm and Awesome, runs the Hyprland Lua
 parser with simulated IPC, and verifies the user units with systemd. The
 migration guide test uses temporary homes and stubs the install commands.
-Run these additional checks with the corresponding tools installed.
+The Wayland session test starts a private bus and a headless Sway output.
+It checks real Quickshell IPC and pixels from Waybar and swaybg. It uses
+stub responses for Hyprland IPC, logind and the user service manager. It
+does not lock the screen. Run these checks with the corresponding tools
+installed.
 
 ```sh
 bash tests/systemd-units.sh target/debug/rice-manager
 bash tests/hypr-validate.sh target/debug/rice-manager
+bash tests/wayland-session.sh target/debug/rice-manager
 for desktop in qtile niri bspwm awesome; do
   dbus-run-session bash tests/arch-desktop.sh target/debug/rice-manager "$desktop"
 done
