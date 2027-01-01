@@ -54,6 +54,94 @@ class UiTest : public QObject {
         QVERIFY(summary.contains("pre-migration-undo"));
     }
 
+    void reviewTimer() {
+        QString warning;
+        auto inspect = [&](const QString &state) {
+            warning.clear();
+            QTimer::singleShot(0, [&warning] {
+                auto modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                if (!modal)
+                    return;
+                if (auto notice = modal->findChild<QLabel *>("scheduleWarning"))
+                    warning = notice->text();
+                modal->reject();
+            });
+            Dialogs::plan(nullptr, {{"overlay", true}, {"schedule", Row{{"status", state}}}},
+                          {"use", "Tint"});
+        };
+        inspect("overlay");
+        QVERIFY(warning.contains("timer", Qt::CaseInsensitive));
+        inspect("ready");
+        QVERIFY(warning.isEmpty());
+    }
+
+    void pausedTimerDetails() {
+        QStringList paths;
+        bool valid = false, same = true;
+        QTimer::singleShot(0, [&] {
+            auto modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!modal)
+                return;
+            if (auto list = modal->findChild<QListWidget *>("blockedPaths")) {
+                for (int i = 0; i < list->count(); ++i)
+                    paths << list->item(i)->text();
+            }
+            auto day = modal->findChild<QComboBox *>("dayProfile");
+            auto night = modal->findChild<QComboBox *>("nightProfile");
+            auto actions = modal->findChild<QDialogButtonBox *>();
+            if (actions && day && night) {
+                auto ok = actions->button(QDialogButtonBox::Ok);
+                valid = ok->isEnabled();
+                night->setCurrentIndex(day->currentIndex());
+                same = ok->isEnabled();
+            }
+            modal->reject();
+        });
+        const Row schedule{{"status", "local_changes"},
+                           {"blocked_paths", QJsonArray{"app/theme", "app/file with spaces"}}};
+        const QJsonArray items{Row{{"name", "A"}}, Row{{"name", "B"}}};
+        QVERIFY(Dialogs::schedule(nullptr, {{"items", items}, {"schedule", schedule}}).isEmpty());
+        QCOMPARE(paths, QStringList({"app/theme", "app/file with spaces"}));
+        QVERIFY(valid && !same);
+    }
+
+    void scheduleSetup() {
+        Gallery w("Light");
+        QSignalSpy ready(&w, &Gallery::loaded);
+        w.show();
+        QTRY_COMPARE(ready.count(), 1);
+        auto action = w.findChild<QAction *>("schedule");
+        QVERIFY(action);
+        QString day, night, help;
+        QTime start;
+        QTimer timer;
+        connect(&timer, &QTimer::timeout, &w, [&] {
+            auto modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!modal)
+                return;
+            if (auto message = qobject_cast<QMessageBox *>(modal)) {
+                help = message->text() + message->informativeText();
+                message->accept();
+                return;
+            }
+            if (auto box = modal->findChild<QComboBox *>("dayProfile"))
+                day = box->currentData().toString();
+            if (auto box = modal->findChild<QComboBox *>("nightProfile"))
+                night = box->currentData().toString();
+            if (auto clock = modal->findChild<QTimeEdit *>("morning"))
+                start = clock->time();
+            modal->accept();
+        });
+        timer.start(20);
+        action->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 2, 6000);
+        timer.stop();
+        QCOMPARE(day, "Light");
+        QCOMPARE(night, "Dark");
+        QCOMPARE(start, QTime(6, 35));
+        QVERIFY(help.contains("rice-manager session-ready"));
+    }
+
     void browseAndSwitch() {
         Gallery w("Dark");
         QSignalSpy ready(&w, &Gallery::loaded);
@@ -133,6 +221,10 @@ class UiTest : public QObject {
         QVERIFY(clear->isEnabled());
         QCOMPARE(theme(), "Light");
         QCOMPARE(readAccent(), "mint");
+        auto notice = w.findChild<QPushButton *>("scheduleNotice");
+        QVERIFY(notice && notice->isVisible());
+        QVERIFY(notice->text().contains("overlay", Qt::CaseInsensitive));
+        QVERIFY(notice->text().contains("Tint"));
         auto status = w.findChild<QLabel *>("status");
         QVERIFY(status && status->toolTip().contains("Light") &&
                 status->toolTip().contains("Tint"));
@@ -141,6 +233,7 @@ class UiTest : public QObject {
         QCOMPARE(confirmed, 4);
         QCOMPARE(theme(), "Light");
         QCOMPARE(readAccent(), "blue");
+        QVERIFY(!notice->isVisible());
         QVERIFY(!clear->isEnabled());
         timer.stop();
 

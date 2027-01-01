@@ -297,6 +297,13 @@ QStringList Dialogs::plan(QWidget *parent, const Row &report, QStringList args) 
     } else if (args.first() == "clear-overlay") {
         layout->addWidget(paragraph(tr("Remove the overlay and restore the files underneath.")));
     }
+    const auto notice = timerNotice(report["schedule"].toObject());
+    if (!notice.isEmpty()) {
+        auto warning = paragraph(notice);
+        warning->setObjectName("scheduleWarning");
+        warning->setStyleSheet("color:#ffdc91");
+        layout->addWidget(warning);
+    }
     layout->addWidget(
         paragraph(tr("Session: %1 · %2").arg(str(report, "reload"), str(report, "mode"))));
     auto list = new QListWidget;
@@ -337,35 +344,92 @@ QStringList Dialogs::plan(QWidget *parent, const Row &report, QStringList args) 
     return args;
 }
 
-QStringList Dialogs::schedule(QWidget *parent, const QJsonArray &rows) {
+QString Dialogs::timerNotice(const Row &info) {
+    const auto status = str(info, "status");
+    if (status == "overlay")
+        return tr("Timer paused while this overlay is active.");
+    if (status == "outside_pair")
+        return tr("Timer paused until a scheduled profile is active.");
+    if (status == "local_changes")
+        return tr("Local edits paused the timer. Review affected files…");
+    if (status == "invalid" || status == "unavailable")
+        return tr("Timer unavailable. Review the day and night settings…");
+    return {};
+}
+
+QStringList Dialogs::schedule(QWidget *parent, const Row &catalog) {
     QDialog d(parent);
-    d.setWindowTitle(tr("Schedule"));
+    d.setWindowTitle(tr("Day and night"));
+    d.resize(490, 310);
     auto layout = new QVBoxLayout(&d);
-    layout->addWidget(paragraph(tr("Switch only between these profiles during an unlocked session. "
-                                   "Local edits block automatic changes.")));
+    const auto info = catalog["schedule"].toObject();
+    layout->addWidget(paragraph(tr("Switch once per period in an unlocked session. To keep the "
+                                   "same base profile all day, select two overlays.")));
+    if (str(info, "status") == "overlay")
+        layout->addWidget(paragraph(tr("Select a scheduled profile to resume. If one is underneath "
+                                       "the overlay, remove the overlay.")));
+    const auto paths = strings(info["blocked_paths"]);
+    if (!paths.isEmpty()) {
+        layout->addWidget(paragraph(tr("Local edits blocked the last switch. Review these files "
+                                       "before saving or reverting them. The next check will "
+                                       "retry after the changes are resolved.")));
+        auto list = new QListWidget;
+        list->setObjectName("blockedPaths");
+        list->addItems(paths);
+        list->setMaximumHeight(110);
+        layout->addWidget(list);
+    }
     auto day = new QComboBox;
     auto night = new QComboBox;
-    for (auto entry : rows) {
-        day->addItem(str(entry.toObject(), "name"));
-        night->addItem(str(entry.toObject(), "name"));
+    day->setObjectName("dayProfile");
+    night->setObjectName("nightProfile");
+    for (auto entry : catalog["items"].toArray()) {
+        const auto row = entry.toObject();
+        const auto name = str(row, "name");
+        const auto label = row["overlay"].toBool() ? tr("%1 · Overlay").arg(name) : name;
+        day->addItem(label, name);
+        night->addItem(label, name);
     }
-    night->setCurrentIndex(1);
-    auto am = new QTimeEdit(QTime(7, 0));
-    auto pm = new QTimeEdit(QTime(20, 0));
+    const auto savedDay = day->findData(str(info, "day"));
+    const auto savedNight = night->findData(str(info, "night"));
+    day->setCurrentIndex(savedDay >= 0 ? savedDay : 0);
+    night->setCurrentIndex(savedNight >= 0 ? savedNight : 1);
+    auto startTime = [&](const QString &field, QTime fallback) {
+        const auto saved = QTime::fromString(str(info, field), "HH:mm");
+        auto input = new QTimeEdit(saved.isValid() ? saved : fallback);
+        input->setDisplayFormat("HH:mm");
+        input->setObjectName(field);
+        return input;
+    };
+    auto am = startTime("morning", QTime(7, 0));
+    auto pm = startTime("evening", QTime(20, 0));
     auto form = new QFormLayout;
     layout->addLayout(form);
     form->addRow(tr("Day"), day);
     form->addRow(tr("Start"), am);
     form->addRow(tr("Night"), night);
     form->addRow(tr("Start"), pm);
-    buttons(d, layout, tr("Enable timer"));
+    auto validation = paragraph(tr("Choose two different profiles and an earlier start for day."));
+    layout->addWidget(validation);
+    auto ok = buttons(d, layout, tr("Enable timer"))->button(QDialogButtonBox::Ok);
+    auto validate = [=] {
+        const bool valid = day->currentIndex() >= 0 && night->currentIndex() >= 0 &&
+                           day->currentIndex() != night->currentIndex() && am->time() < pm->time();
+        validation->setVisible(!valid);
+        ok->setEnabled(valid);
+    };
+    for (auto combo : {day, night})
+        QObject::connect(combo, &QComboBox::currentIndexChanged, &d, validate);
+    for (auto input : {am, pm})
+        QObject::connect(input, &QTimeEdit::timeChanged, &d, validate);
+    validate();
     if (!d.exec())
         return {};
     return {"schedule",
             "--day",
-            day->currentText(),
+            day->currentData().toString(),
             "--night",
-            night->currentText(),
+            night->currentData().toString(),
             "--day-at",
             am->time().toString("HH:mm"),
             "--night-at",

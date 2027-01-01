@@ -10,5 +10,6 @@ class Dialogs {
     static bool review(QWidget *parent, const Row &report, bool exporting = false);
     static QStringList plan(QWidget *parent, const Row &report, QStringList args);
     static void report(QWidget *parent, const QString &title, const QString &text);
-    static QStringList schedule(QWidget *parent, const QJsonArray &rows);
+    static QString timerNotice(const Row &info);
+    static QStringList schedule(QWidget *parent, const Row &catalog);
 };

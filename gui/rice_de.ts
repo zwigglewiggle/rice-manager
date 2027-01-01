@@ -238,12 +238,40 @@
         <translation>Änderungen übernehmen</translation>
     </message>
     <message>
-        <source>Schedule</source>
-        <translation>Zeitplan</translation>
+        <source>Timer paused while this overlay is active.</source>
+        <translation>Der Timer pausiert, solange dieses Overlay aktiv ist.</translation>
     </message>
     <message>
-        <source>Switch only between these profiles during an unlocked session. Local edits block automatic changes.</source>
-        <translation>Nur bei entsperrter Sitzung zwischen diesen Profilen wechseln. Lokale Änderungen verhindern automatische Wechsel.</translation>
+        <source>Timer paused until a scheduled profile is active.</source>
+        <translation>Der Timer pausiert, bis ein eingeplantes Profil aktiv ist.</translation>
+    </message>
+    <message>
+        <source>Local edits paused the timer. Review affected files…</source>
+        <translation>Lokale Änderungen pausieren den Timer. Dateien prüfen…</translation>
+    </message>
+    <message>
+        <source>Timer unavailable. Review the day and night settings…</source>
+        <translation>Timer nicht verfügbar. Einstellungen für Tag und Nacht prüfen…</translation>
+    </message>
+    <message>
+        <source>Day and night</source>
+        <translation>Tag und Nacht</translation>
+    </message>
+    <message>
+        <source>Switch once per period in an unlocked session. To keep the same base profile all day, select two overlays.</source>
+        <translation>Der Timer wechselt bei entsperrter Sitzung einmal pro Phase. Wähle zwei Overlays, wenn das Basisprofil gleich bleiben soll.</translation>
+    </message>
+    <message>
+        <source>Select a scheduled profile to resume. If one is underneath the overlay, remove the overlay.</source>
+        <translation>Wähle ein eingeplantes Profil, damit der Timer fortfährt. Liegt es unter dem Overlay, entferne das Overlay.</translation>
+    </message>
+    <message>
+        <source>Local edits blocked the last switch. Review these files before saving or reverting them. The next check will retry after the changes are resolved.</source>
+        <translation>Lokale Änderungen haben den letzten Wechsel verhindert. Prüfe diese Dateien, bevor du Änderungen übernimmst oder zurücknimmst. Danach versucht der Timer es bei der nächsten Prüfung erneut.</translation>
+    </message>
+    <message>
+        <source>%1 · Overlay</source>
+        <translation>%1 · Overlay</translation>
     </message>
     <message>
         <source>Day</source>
@@ -256,6 +284,10 @@
     <message>
         <source>Night</source>
         <translation>Nacht</translation>
+    </message>
+    <message>
+        <source>Choose two different profiles and an earlier start for day.</source>
+        <translation>Wähle zwei verschiedene Profile. Der Tag muss vor der Nacht beginnen.</translation>
     </message>
     <message>
         <source>Enable timer</source>
@@ -329,12 +361,24 @@
         <translation>Profil anwenden</translation>
     </message>
     <message>
+        <source>Day and night</source>
+        <translation>Tag und Nacht</translation>
+    </message>
+    <message>
+        <source>Timer enabled. Add this command to your desktop’s autostart so the timer can reach the current session after login.</source>
+        <translation>Der Timer ist aktiv. Füge diesen Befehl zum Autostart deines Desktops hinzu, damit der Timer nach jeder Anmeldung die aktuelle Sitzung erreicht.</translation>
+    </message>
+    <message>
         <source>Migration report</source>
         <translation>Migrationsbericht</translation>
     </message>
     <message>
         <source>Recovery report</source>
         <translation>Wiederherstellungsbericht</translation>
+    </message>
+    <message>
+        <source>Timer paused · Overlay “%1” is active.</source>
+        <translation>Timer pausiert · Overlay „%1“ ist aktiv.</translation>
     </message>
     <message>
         <source>Overlay</source>
@@ -547,6 +591,10 @@
     <message>
         <source>Day and night…</source>
         <translation>Tag und Nacht…</translation>
+    </message>
+    <message>
+        <source>Review the day and night schedule</source>
+        <translation>Zeitplan für Tag und Nacht prüfen</translation>
     </message>
     <message>
         <source>Disable timer</source>

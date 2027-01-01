@@ -85,6 +85,8 @@ void Gallery::setup() {
         QLineEdit {selection-background-color:#376163;}
         QLineEdit:focus,QPushButton:focus {border:1px solid #8bc7ad;}
         QPushButton:hover {background:#303e50;}
+        QPushButton#scheduleNotice {background:#332f29;color:#ffdc91;border:1px solid #62533d;padding:6px 12px;}
+        QPushButton#scheduleNotice:hover {background:#433c32;}
         QPushButton:checked {color:#ffdc91;background:#433c32;}
         QPushButton:disabled {color:#778495;}
         QPushButton#go {background:#a3e6cf;border:none;color:#102d26;font-weight:600;padding:11px 22px;}
@@ -170,11 +172,17 @@ void Gallery::setup() {
     clearOverlay->setObjectName("clearOverlay");
     toolsMenu->addAction(tr("Reset session…"), this, [this] { action({"reset"}); });
     toolsMenu->addSeparator();
-    toolsMenu->addAction(tr("Day and night…"), this, [this] {
-        auto args = Dialogs::schedule(this, catalog["items"].toArray());
+    auto schedule = toolsMenu->addAction(tr("Day and night…"), this, [this] {
+        auto args = Dialogs::schedule(this, catalog);
         if (!args.isEmpty())
             mutate(args, active);
     });
+    schedule->setObjectName("schedule");
+    scheduleNotice->setObjectName("scheduleNotice");
+    scheduleNotice->setToolTip(tr("Review the day and night schedule"));
+    scheduleNotice->hide();
+    main->addWidget(scheduleNotice);
+    connect(scheduleNotice, &QPushButton::clicked, schedule, &QAction::trigger);
     toolsMenu->addAction(tr("Disable timer"), this, [this] { mutate({"schedule-off"}, active); });
     auto integrity = toolsMenu->addAction(tr("Check integrity"), this, [this] {
         invoke(

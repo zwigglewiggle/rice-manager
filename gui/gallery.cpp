@@ -72,6 +72,17 @@ void Gallery::invoke(const QStringList &args, Done onSuccess, bool readOnly) {
 
 void Gallery::mutate(const QStringList &args, const QString &target) {
     invoke(args, [this, target, operation = args.value(0)](const QByteArray &output) {
+        if (operation == "schedule") {
+            QMessageBox message(QMessageBox::Information, tr("Day and night"),
+                                tr("Timer enabled. Add this command to your desktop’s autostart "
+                                   "so the timer can reach the current session after login."),
+                                QMessageBox::Ok, this);
+            message.setInformativeText("rice-manager session-ready");
+            message.setTextFormat(Qt::PlainText);
+            message.setTextInteractionFlags(Qt::TextSelectableByMouse |
+                                            Qt::TextSelectableByKeyboard);
+            message.exec();
+        }
         if (operation == "migrate" || operation == "recover")
             Dialogs::report(this,
                             operation == "migrate" ? tr("Migration report") : tr("Recovery report"),
@@ -100,6 +111,13 @@ void Gallery::load(const QString &target) {
                 return;
             }
             active = str(catalog, "current");
+            const auto timer = catalog["schedule"].toObject();
+            const auto name = scheduleNotice->fontMetrics().elidedText(active, Qt::ElideRight, 230);
+            const auto notice = str(timer, "status") == "overlay"
+                                    ? tr("Timer paused · Overlay “%1” is active.").arg(name)
+                                    : Dialogs::timerNotice(timer);
+            scheduleNotice->setText(notice);
+            scheduleNotice->setVisible(!notice.isEmpty());
             undo->setEnabled(catalog["undo"].toBool() && !catalog["pending"].toBool());
             saveFull->setVisible(str(catalog, "detected") == "hyprland");
             clearOverlay->setEnabled(catalog["overlay"].toBool() && !catalog["pending"].toBool());

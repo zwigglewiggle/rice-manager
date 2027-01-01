@@ -17,7 +17,8 @@ class Gallery final : public QWidget {
     QPushButton *apply = new QPushButton, *star = new QPushButton, *filter = new QPushButton,
                 *undo = new QPushButton, *wall = new QPushButton, *tools = new QPushButton,
                 *more = new QPushButton, *create = new QPushButton, *local = new QPushButton,
-                *discover = new QPushButton, *migrate = new QPushButton, *recover = new QPushButton;
+                *scheduleNotice = new QPushButton, *discover = new QPushButton,
+                *migrate = new QPushButton, *recover = new QPushButton;
     QAction *clearOverlay = nullptr, *saveFull = nullptr;
     QWidget *panel = new QWidget, *welcome = new QWidget;
     Preview *art = new Preview;
